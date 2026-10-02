@@ -1,0 +1,133 @@
+/**
+ * Offline test of dsh-purge's Host half against a synthetic fixture.
+ *
+ * Builds a throwaway DSH_HOME that mimics the real layout, then exercises the
+ * route handler through the plugin's own entry point. No real session is
+ * touched: DSH_HOME is redirected at the temp fixture for the duration.
+ */
+import { mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+
+const root = join(tmpdir(), 'dsh-purge-selftest')
+await rm(root, { recursive: true, force: true })
+
+const HOME = join(root, 'home')
+const CWD = 'C:\\Users\\Test\\project'
+const PROJECT_DIR = '--C-Users-Test-project--'
+const S1 = 'session-11111111-1111-1111-1111-111111111111'
+const S2 = 'session-22222222-2222-2222-2222-222222222222'
+
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S1, 'session.v4.jsonl.zstd'), 'log-one')
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd'), 'log-two')
+await mkdir(join(HOME, 'storages', 'session_projcache', 'sessions'), { recursive: true })
+await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`), '{"version":7}')
+await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S2}.json`), '{"version":7}')
+await writeFile(join(HOME, 'storages', 'workspace.json'), JSON.stringify({
+	unit: { name: 'workspace', version: 2 },
+	global: { initialized: true, workspaceIds: ['w1'], archivedSessionIds: [S1], pinnedSessionIds: [S2] },
+	tables: { workspaces: { w1: { path: CWD, title: 'project', sessionIds: [S1, S2] } } },
+}))
+
+// Redirect the harness home before the plugin is imported.
+process.env.DSH_HOME = HOME
+
+const { apply } = await import('../index.js')
+
+/** Captured route registration. */
+let route
+/** Calls recorded on the fake registry. */
+const registryCalls = []
+/** Canned activity answer. */
+let activity = []
+
+const ctx = {
+	effect: (fn) => { fn(); return () => {} },
+	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
+	get: (name) => {
+		if (name === 'workspaceRegistry') {
+			return {
+				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
+				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
+			}
+		}
+		if (name === 'agents') return { get: () => undefined }
+		return undefined
+	},
+	waterfall: async (_event, _payload, fallback) => (activity.length > 0 ? activity : fallback()),
+}
+
+apply(ctx)
+
+if (route === undefined) throw new Error('FAIL: route was not registered')
+const results = []
+const check = (name, ok, detail = '') => {
+	results.push({ name, ok, detail })
+	console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
+}
+
+check('route path under /api', route.path.startsWith('/api/'), route.path)
+check('route is POST', JSON.stringify(route.methods) === '["POST"]')
+
+const post = (body) => route.fetch(new Request('http://127.0.0.1:19387' + route.path, {
+	method: 'POST',
+	headers: { 'content-type': 'application/json' },
+	body: JSON.stringify(body),
+}))
+
+// 1. Reject a malformed body.
+let res = await post({})
+check('rejects a missing sessionId', res.status === 400, `status ${res.status}`)
+
+// 2. Reject a traversal attempt.
+res = await post({ sessionId: '../../evil' })
+check('rejects a traversal-shaped id', res.status === 400, `status ${res.status}`)
+
+// 3. Refuse while the session is running.
+activity = [{ kind: 'turn', items: [] }]
+res = await post({ sessionId: S1 })
+const runningBody = await res.json()
+check('refuses a running session', res.status === 409 && runningBody.code === 'session-running',
+	`status ${res.status} code ${runningBody.code}`)
+check('running refusal left the log intact', existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
+activity = []
+
+// 4. Delete S1 for real.
+res = await post({ sessionId: S1 })
+const ok1 = await res.json()
+check('deletes a session', res.status === 200 && ok1.ok === true, JSON.stringify(ok1))
+check('removed the session directory', !existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
+check('removed the projection cache', !existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`)))
+check('released the archive record', registryCalls.some(([m, id]) => m === 'unarchive' && id === S1))
+
+// 5. A sibling session survives untouched.
+check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd')))
+const ws = JSON.parse(await readFile(join(HOME, 'storages', 'workspace.json'), 'utf8'))
+check('workspace.json untouched on disk (registry owns it)', ws.tables.workspaces.w1.sessionIds.length === 2)
+
+// 6. Deleting an already-deleted session reports not-found.
+res = await post({ sessionId: S1 })
+const gone = await res.json()
+check('reports an already-deleted session', res.status === 404 && gone.code === 'session-not-found',
+	`status ${res.status} code ${gone.code}`)
+
+// 7. Idempotent second delete of S2 after manual directory loss.
+await rm(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true, force: true })
+res = await post({ sessionId: S2 })
+const ok2 = await res.json()
+check('still cleans the cache when the log is already gone', res.status === 200 && ok2.removedCache === true,
+	JSON.stringify(ok2))
+
+// 8. Unrelated paths survive.
+check('an unrelated file in the home still exists', existsSync(join(HOME, 'storages', 'workspace.json')))
+
+await rm(root, { recursive: true, force: true })
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${results.length - failed.length}/${results.length} passed`)
+if (failed.length > 0) {
+	console.log('FAILURES:\n' + failed.map((f) => '  - ' + f.name + ' ' + f.detail).join('\n'))
+	process.exitCode = 1
+}

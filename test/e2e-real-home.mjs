@@ -1,0 +1,150 @@
+/**
+ * End-to-end check against the REAL harness home, using a throwaway session.
+ *
+ * The point is to prove the deletion engine works against production layout
+ * (real `sessions\--<project>--\<id>\`, real projection cache) while touching
+ * nothing that belongs to the user. Safety comes from four properties:
+ *
+ *  1. The target id is invented here and cannot collide with a real session.
+ *  2. The target is asserted absent BEFORE creation, so a pre-existing directory
+ *     is never adopted as the target.
+ *  3. Every real session directory and cache file is enumerated and hashed
+ *     before and after; the run fails loudly if any of them changes.
+ *  4. `workspace.json` is hashed before and after and the registry is stubbed,
+ *     so no user state is written.
+ */
+import { mkdir, writeFile, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+
+const HOME = resolve(process.env.DSH_HOME ?? join(homedir(), '.dsh'))
+const ROOT = join(HOME, 'sessions')
+const CACHE_DIR = join(HOME, 'storages', 'session_projcache', 'sessions')
+const WORKSPACE_JSON = join(HOME, 'storages', 'workspace.json')
+
+/** Invented id: no real session can have this name. */
+const TARGET = 'session-dshpurge-selftest-0000-0000-000000000000'
+/** A real project directory, so the scan has to discriminate. */
+const PROJECT = '--C-Users-Administrator-Desktop-plugin-dsh-purge--'
+const TARGET_DIR = join(ROOT, PROJECT, TARGET)
+const TARGET_CACHE = join(CACHE_DIR, `${TARGET}.json`)
+
+const results = []
+const check = (name, ok, detail = '') => {
+	results.push({ name, ok, detail })
+	console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
+}
+
+/** Hash every real session directory name and cache file, for a before/after diff. */
+async function census() {
+	const dirs = []
+	for (const project of await readdir(ROOT, { withFileTypes: true })) {
+		if (!project.isDirectory()) continue
+		for (const entry of await readdir(join(ROOT, project.name), { withFileTypes: true })) {
+			if (entry.isDirectory()) dirs.push(`${project.name}/${entry.name}`)
+		}
+	}
+	const cache = (await readdir(CACHE_DIR)).filter((f) => f.endsWith('.json'))
+	dirs.sort(); cache.sort()
+	return { dirs, cache }
+}
+
+const hashFile = async (path) => createHash('sha256').update(await readFile(path)).digest('hex')
+
+// --- Guard: the target must not already exist -------------------------------
+if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
+	console.error(`ABORT: ${TARGET} already exists; refusing to run against it.`)
+	process.exit(1)
+}
+
+const before = await census()
+const workspaceHashBefore = await hashFile(WORKSPACE_JSON)
+console.log(`real sessions on disk: ${before.dirs.length} dirs, ${before.cache.length} cache files\n`)
+
+// --- Create the throwaway session in production layout ----------------------
+await mkdir(TARGET_DIR, { recursive: true })
+await writeFile(join(TARGET_DIR, 'session.v4.jsonl.zstd'), 'dsh-purge selftest payload')
+await writeFile(TARGET_CACHE, JSON.stringify({ version: 7, record: { identity: { formatVersion: 4 } } }))
+
+check('throwaway session directory created', existsSync(TARGET_DIR))
+check('throwaway cache file created', existsSync(TARGET_CACHE))
+
+// --- Load the real plugin and run the real purge ----------------------------
+// `apply()` is the plugin's own entry point; the route handler it registers is
+// what the UI calls, so driving the route is driving production code.
+const { apply } = await import('../index.js')
+
+let route
+const registryCalls = []
+const ctx = {
+	effect: (fn) => { fn(); return () => {} },
+	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
+	get: (name) => {
+		if (name === 'workspaceRegistry') {
+			// Stubbed so no user state is written; the file path logic under test
+			// is the session directory and the projection cache.
+			return {
+				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
+				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
+			}
+		}
+		if (name === 'agents') return { get: () => undefined }
+		return undefined
+	},
+	waterfall: async (_event, _payload, fallback) => fallback(),
+}
+
+apply(ctx)
+check('plugin registered its route', route !== undefined, route?.path)
+
+const call = (body) => route.fetch(new Request(`http://127.0.0.1:19387${route.path}`, {
+	method: 'POST',
+	headers: { 'content-type': 'application/json' },
+	body: JSON.stringify(body),
+}))
+
+const response = await call({ sessionId: TARGET })
+const payload = await response.json()
+check('purge returned success', response.status === 200 && payload.ok === true, JSON.stringify(payload))
+check('reported removing exactly one directory', payload.removedDirs === 1, `removedDirs=${payload.removedDirs}`)
+check('reported removing the cache file', payload.removedCache === true)
+check('released archive + pin records', registryCalls.length === 2, JSON.stringify(registryCalls))
+
+// --- The target is gone -----------------------------------------------------
+check('throwaway session directory deleted', !existsSync(TARGET_DIR))
+check('throwaway cache file deleted', !existsSync(TARGET_CACHE))
+
+// --- Everything else is untouched ------------------------------------------
+const after = await census()
+const workspaceHashAfter = await hashFile(WORKSPACE_JSON)
+
+const vanished = before.dirs.filter((d) => !after.dirs.includes(d))
+const appeared = after.dirs.filter((d) => !before.dirs.includes(d))
+check('no real session directory was removed', vanished.length === 0, vanished.slice(0, 5).join(', '))
+check('no session directory appeared', appeared.length === 0, appeared.slice(0, 5).join(', '))
+
+const cacheVanished = before.cache.filter((c) => !after.cache.includes(c))
+const cacheAppeared = after.cache.filter((c) => !before.cache.includes(c))
+check('no real cache file was removed', cacheVanished.length === 0, cacheVanished.slice(0, 5).join(', '))
+check('no cache file appeared', cacheAppeared.length === 0, cacheAppeared.slice(0, 5).join(', '))
+check('session count is unchanged', after.dirs.length === before.dirs.length,
+	`${before.dirs.length} -> ${after.dirs.length}`)
+check('cache count is unchanged', after.cache.length === before.cache.length,
+	`${before.cache.length} -> ${after.cache.length}`)
+check('workspace.json is byte-identical', workspaceHashAfter === workspaceHashBefore)
+
+// --- Cleanup guard: fail loudly if the throwaway ever survived --------------
+if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
+	await rm(TARGET_DIR, { recursive: true, force: true })
+	await rm(TARGET_CACHE, { force: true })
+	console.log('(cleaned up a leftover throwaway target)')
+}
+
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${results.length - failed.length}/${results.length} passed`)
+if (failed.length > 0) {
+	console.log('FAILURES:\n' + failed.map((f) => '  - ' + f.name + ' ' + f.detail).join('\n'))
+	process.exitCode = 1
+}

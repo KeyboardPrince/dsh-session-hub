@@ -23,11 +23,14 @@
  */
 
 window.__ModuleLoader__.load({
-	id: 'dsh-purge',
+	id: '@local/dsh-purge',
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
 		const { Fragment, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
+
+		/** Must equal the package name: the loader keys the factory by it. */
+		const PLUGIN_ID = '@local/dsh-purge'
 
 		/** Locale namespace for this package's own copy. */
 		const NS = 'dshPurge'
@@ -372,10 +375,11 @@ window.__ModuleLoader__.load({
 		 *
 		 * @param props.request - the pending request.
 		 * @param props.requestStore - the shared request store.
+		 * @param props.settle - UI reconciliation after a successful deletion.
 		 * @param props.t - locale lookup.
 		 * @returns the dialog.
 		 */
-		function DeleteConfirmForm({ request, requestStore, t }) {
+		function DeleteConfirmForm({ request, requestStore, settle, t }) {
 			const [deleting, setDeleting] = useState(false)
 			const [error, setError] = useState(null)
 			const close = () => {
@@ -387,9 +391,10 @@ window.__ModuleLoader__.load({
 				setDeleting(true)
 				setError(null)
 				request.run()
-					.then(() => {
+					.then((result) => {
 						setDeleting(false)
 						requestStore.set(null)
+						settle(request.sessionId, result)
 					})
 					.catch((reason) => {
 						setDeleting(false)
@@ -590,6 +595,37 @@ window.__ModuleLoader__.load({
 			throw new Error(message)
 		}
 
+		/**
+		 * Bring the UI back in line with the deletion the Host just performed.
+		 *
+		 * The deletion happens entirely on the Host's filesystem, so nothing
+		 * here announces it: the sidebar list is pulled from the Host and
+		 * would otherwise keep showing the row until its next refresh. When
+		 * the deleted session is the one on screen, the view also has to leave
+		 * it — otherwise the app would sit on a conversation whose log no
+		 * longer exists.
+		 *
+		 * Both services are optional and read through `ctx.get`, so a
+		 * composition without them still deletes; it just refreshes later.
+		 *
+		 * @param ctx - the Client plugin context.
+		 * @param sessionId - the session that was deleted.
+		 */
+		function settleAfterDelete(ctx, sessionId) {
+			try {
+				const sessions = ctx.get('sessions')
+				// Was the deleted session the one the main view is showing?
+				const row = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
+				const onScreen = (row?.retainedBy?.mainView ?? 0) > 0
+				if (onScreen) ctx.get('uiWorkspace')?.startSession?.()
+				sessions?.refresh?.()
+			} catch (reason) {
+				// Settling is cosmetic: the deletion already happened, so a
+				// failure here must not be reported as a failed deletion.
+				console.warn('dsh-purge: post-delete refresh failed', reason)
+			}
+		}
+
 		return {
 			inject: ['slots', 'locale'],
 
@@ -638,7 +674,10 @@ window.__ModuleLoader__.load({
 					name: 'shell.overlay',
 					id: 'dsh-purge.confirm',
 					locale: NS,
-					inject: () => ({ requestStore }),
+					inject: () => ({
+						requestStore,
+						settle: (sessionId) => settleAfterDelete(ctx, sessionId),
+					}),
 				}, DeleteConfirmDialog))
 			},
 		}

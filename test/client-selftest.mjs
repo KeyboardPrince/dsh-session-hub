@@ -1,0 +1,241 @@
+/**
+ * Offline test of dsh-purge's Client half.
+ *
+ * Loads client.js exactly as the page's module loader would, then drives the
+ * plugin through a stubbed React and a stubbed slot registry. This proves the
+ * two things the browser cannot prove for us here: that the row and the dialog
+ * register into the right seats with the right shape, and that the row's
+ * label / click behaviour and the dialog's confirm flow are wired correctly.
+ *
+ * React is stubbed rather than imported because components here are ordinary
+ * functions; the stub returns plain descriptor objects, which the assertions
+ * then walk like a DOM tree.
+ */
+import { readFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const source = await readFile(join(here, '..', 'client.js'), 'utf8')
+
+// ---------------------------------------------------------------------------
+// Stub React + the page's module loader
+// ---------------------------------------------------------------------------
+
+const FRAGMENT = Symbol('Fragment')
+let stateSlots = []
+
+const React = {
+	createElement(type, props, ...children) {
+		const flat = children.length === 0 ? undefined : children.length === 1 ? children[0] : children
+		return { type, props: { ...(props ?? {}), children: flat } }
+	},
+	Fragment: FRAGMENT,
+	useState(initial) {
+		const index = stateSlots.length
+		stateSlots.push(initial)
+		return [initial, (next) => { stateSlots[index] = next }]
+	},
+	useRef(initial) { return { current: initial ?? null } },
+	useLayoutEffect() { /* DOM-only concern; not exercised here */ },
+	useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
+}
+
+let registration
+globalThis.window = {
+	__ModuleLoader__: {
+		load(entry) { registration = entry },
+	},
+}
+
+// ---------------------------------------------------------------------------
+// Load the module the way the loader does
+// ---------------------------------------------------------------------------
+
+// eslint-disable-next-line no-new-func
+new Function('window', source)(globalThis.window)
+
+const results = []
+const check = (name, ok, detail = '') => {
+	results.push({ name, ok, detail })
+	console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
+}
+
+check('module registers a factory', registration !== undefined)
+check('factory id equals the package name', registration?.id === '@local/dsh-purge', String(registration?.id))
+
+const plugin = registration.factory((name) => {
+	if (name === 'react') return React
+	throw new Error('unexpected import: ' + name)
+})
+
+check('plugin declares slots + locale', JSON.stringify(plugin.inject) === '["slots","locale"]', JSON.stringify(plugin.inject))
+
+// ---------------------------------------------------------------------------
+// Stub the Client context
+// ---------------------------------------------------------------------------
+
+/** Every registration, in the order the plugin made it. */
+const registrations = []
+/** Dictionaries passed to ctx.locale.register. */
+const dictionaries = []
+/** Style elements appended to document.head. */
+let styleTag = null
+
+globalThis.document = {
+	querySelector: () => null,
+	createElement: () => ({ setAttribute() {}, remove() { styleTag = null }, textContent: '' }),
+	head: { appendChild(tag) { styleTag = tag } },
+}
+
+const effects = []
+const ctx = {
+	effect: (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
+	locale: { register: (ns, dicts) => { dictionaries.push([ns, dicts]); return () => {} } },
+	slots: {
+		// `inject(key, callback)` runs the callback as an effect; the callback
+		// returns the disposer, and each `register()` returns one too.
+		inject: (owner, callback) => {
+			const dispose = callback()
+			return typeof dispose === 'function' ? dispose : () => {}
+		},
+		register: (options, component) => {
+			registrations.push({ owner: options.name, options, component })
+			return () => {}
+		},
+	},
+	get: () => undefined,
+}
+
+plugin.apply(ctx)
+
+// ---------------------------------------------------------------------------
+// Registration assertions
+// ---------------------------------------------------------------------------
+
+check('inserted one style tag', styleTag !== null)
+check('style tag carries the plugin marker', styleTag?.textContent?.includes('.dshpurge-item'), '')
+check('registered a zh + en dictionary', dictionaries.length === 1 && dictionaries[0][0] === 'dshPurge',
+	JSON.stringify(dictionaries.map((d) => d[0])))
+check('dictionary has both locales', dictionaries[0]?.[1]?.zh !== undefined && dictionaries[0]?.[1]?.en !== undefined)
+
+const rowEntry = registrations.find((r) => r.owner === 'sidebar.workspaces.session.menu.item')
+const dialogEntry = registrations.find((r) => r.owner === 'shell.overlay')
+
+check('registered exactly one menu row', registrations.filter((r) => r.owner === 'sidebar.workspaces.session.menu.item').length === 1)
+check('menu row uses order 500 (below archive 400)', rowEntry?.options?.order === 500, String(rowEntry?.options?.order))
+check('menu row id is namespaced', rowEntry?.options?.id === 'dsh-purge.delete', String(rowEntry?.options?.id))
+check('menu row declares the locale namespace', rowEntry?.options?.locale === 'dshPurge')
+check('registered a shell.overlay dialog', dialogEntry !== undefined)
+check('dialog lives outside the menu row (row unmounts with it)', dialogEntry?.owner !== rowEntry?.owner)
+
+// ---------------------------------------------------------------------------
+// Row rendering
+// ---------------------------------------------------------------------------
+
+/** Translate using the plugin's own dictionary. */
+const dict = dictionaries[0][1].zh
+const t = (key, params) => {
+	let text = dict[key] ?? key
+	if (params !== undefined) text = text.replace(/\{(\w+)\}/g, (_m, name) => String(params[name] ?? ''))
+	return text
+}
+
+/**
+ * Collect every host element in a descriptor tree, resolving function
+ * components and Fragments the way React would.
+ */
+function walk(node, out = []) {
+	if (node === null || node === undefined || typeof node === 'boolean') return out
+	if (Array.isArray(node)) { for (const child of node) walk(child, out); return out }
+	if (typeof node !== 'object') return out
+	if (node.type === FRAGMENT) { walk(node.props?.children, out); return out }
+	if (typeof node.type === 'function') {
+		walk(node.type({ ...node.props }), out)
+		return out
+	}
+	if (node.type !== undefined) out.push(node)
+	walk(node.props?.children, out)
+	return out
+}
+
+/** Build the row's injected props for one occurrence. */
+function renderRow({ archived, menu = [] }) {
+	const injected = rowEntry.options.inject()
+	const props = {
+		sessionId: 'session-test',
+		displayTitle: '示例会话',
+		useMenuOpenState: () => [true, (next) => menu.push(next)],
+		useWorkspaces: (selector) => selector({ archivedSessionIds: archived ? ['session-test'] : [] }),
+		t,
+		...injected,
+	}
+	return { tree: rowEntry.component(props), menu }
+}
+
+const normal = renderRow({ archived: false })
+const normalButtons = walk(normal.tree).filter((el) => el.type === 'button')
+check('row renders exactly one button', normalButtons.length === 1, `${normalButtons.length} buttons`)
+check('row button is a menuitem', normalButtons[0]?.props?.role === 'menuitem')
+check('row button is type=button', normalButtons[0]?.props?.type === 'button')
+const normalLabels = walk(normal.tree).filter((el) => el.type === 'span' && el.props?.className === 'dshpurge-item-label')
+check('normal row reads 删除会话', normalLabels[0]?.props?.children === '删除会话', String(normalLabels[0]?.props?.children))
+check('row is visually destructive', String(normalButtons[0]?.props?.className).includes('dshpurge-item-danger'))
+
+const archivedRow = renderRow({ archived: true })
+const archivedLabels = walk(archivedRow.tree).filter((el) => el.type === 'span' && el.props?.className === 'dshpurge-item-label')
+check('archived row reads 删除归档', archivedLabels[0]?.props?.children === '删除归档', String(archivedLabels[0]?.props?.children))
+
+// Click behaviour: close the menu first, then open the dialog.
+normalButtons[0].props.onClick()
+check('click closes the menu first', normal.menu.includes(false), JSON.stringify(normal.menu))
+
+// ---------------------------------------------------------------------------
+// Dialog behaviour
+// ---------------------------------------------------------------------------
+
+const requestStore = dialogEntry.options.inject().requestStore
+const dialogProps = { requestStore, t, settle: () => {} }
+
+// The row click above already filed a request, so clear it to test the empty case.
+requestStore.set(null)
+check('dialog renders nothing with no request', dialogEntry.component(dialogProps) === null)
+
+let ran = 0
+requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => { ran++; return { ok: true } } })
+
+const dialogTree = dialogEntry.component(dialogProps)
+check('dialog renders once a request is pending', dialogTree !== null)
+const dialogEls = walk(dialogTree)
+const dialogRoot = dialogEls.find((el) => el.props?.role === 'dialog')
+check('dialog has role=dialog and aria-modal', dialogRoot?.props?.['aria-modal'] === 'true')
+check('dialog is titled', dialogRoot?.props?.['aria-label'] === '永久删除这个会话？', String(dialogRoot?.props?.['aria-label']))
+const dialogText = JSON.stringify(dialogEls.map((el) => el.props?.children))
+check('dialog names the session in its description', dialogText.includes('示例会话'))
+
+const buttons = dialogEls.filter((el) => el.type === 'button')
+const confirm = buttons.find((el) => el.props?.children === '确认删除')
+const cancel = buttons.find((el) => el.props?.children === '取消')
+check('dialog offers 确认删除 and 取消', confirm !== undefined && cancel !== undefined)
+check('confirm button is destructive', String(confirm?.props?.className).includes('dshpurge-button-danger'))
+check('cancel is the initial focus target', cancel?.props?.['data-modal-autofocus'] === '')
+
+const styles = String(styleTag.textContent)
+check('dialog styles are present', styles.includes('.dshpurge-modal-dialog') && styles.includes('.dshpurge-modal-mask'))
+check('styles use theme tokens', styles.includes('var(--dsw-alias-'))
+check('no class name leaks an unprefixed selector', !/\.(item|modal-root|button)\s*\{/.test(styles))
+
+// Confirm: runs the Host call, then clears the request.
+confirm.props.onClick()
+await new Promise((resolve) => setTimeout(resolve, 0))
+check('confirm invokes the Host operation', ran === 1, `ran=${ran}`)
+check('confirm clears the pending request', requestStore.getSnapshot() === null)
+
+// ---------------------------------------------------------------------------
+
+const failed = results.filter((r) => !r.ok)
+console.log(`\n${results.length - failed.length}/${results.length} passed`)
+if (failed.length > 0) {
+	console.log('FAILURES:\n' + failed.map((f) => '  - ' + f.name + ' ' + f.detail).join('\n'))
+	process.exitCode = 1
+}

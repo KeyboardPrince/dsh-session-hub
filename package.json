@@ -1,5 +1,5 @@
 {
-  "name": "dsh-purge",
+  "name": "@local/dsh-purge",
   "version": "1.0.0",
   "private": true,
   "description": "Permanently delete DSH conversations and archived conversations from the session row menu",
@@ -9,6 +9,7 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json"
   },
   "files": [
@@ -24,7 +25,11 @@
     },
     "client": {
       "platform": "web",
-      "immediately": true
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ]
     }
   }
 }

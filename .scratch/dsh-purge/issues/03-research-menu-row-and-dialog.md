@@ -1,7 +1,7 @@
 # 研究：复刻会话菜单行与「确认删除」弹窗
 
 Type: research
-Status: open
+Status: resolved
 
 ## Question
 
@@ -26,3 +26,23 @@ Status: open
 由 research 子代理并行解决。
 
 ## Answer
+
+**三条改变实现方式的发现：**
+
+1. **弹窗不能放在菜单行组件里。**官方源码原文：*"The dialog lives outside the row menu because the row unmounts with the menu"*。点行 → `setMenuOpen(false)` → 行随菜单卸载。**必须**是两个条目：行写共享 store，另一个 `shell.overlay` 条目渲染弹窗（官方归档与重命名都如此）。
+2. **`useMenuOpenState` 不是 React hook**，实为 `() => state` 的普通函数，返回 owner 的 `useState` 元组 `[open, setOpen]`。行里写 `const [, setMenuOpen] = useMenuOpenState()`。
+3. **样式必须进 `document.head` 的全局 `<style>`**——菜单是 `portal: true`、渲染在 `document.body` 下，不在插件子树里。
+
+**`MenuItemButton` 的确切结构**：外层 `div.itemWrap` 是**必需**的（分隔线的兄弟选择器依赖它）；内部**恰好一个** `role="menuitem"` 的 `<button>`（菜单的键盘遍历查 `button:not(:disabled)`，Tab 选中判定读 `role`，焦点回归读 `closest('button[role="menuitem"]')`——第二个按钮会污染这三者）。`.danger` 变体提供错误色文案与危险色 hover 底色。
+
+**排序**：注册 `order: 500`。官方 README 用的就是这个值并注明「places the row after the shipped Archive (400)」。显示顺序 = `priority` → `order` → 插入顺序（V8 sort 稳定）。不要用 400 与 archive 并列——那取决于哪个 `inject` 回调先跑。
+
+**确认弹窗**：官方归档弹窗 = `Modal` 原语 + 插件私有请求 store + `shell.overlay` 槽。两个 footer 按钮都是 `variant: "outline"`，确认按钮额外挂 `.deleteAction` 变红；pending 态 = 两个按钮 `disabled` + 一行 `role="status"`；错误 = 一行 `role="alert"`。**in-flight 期间不可取消**（`if (archiving) return`）。
+
+**必须一并复刻的行为**（不只是外观）：`[data-dsh-automatic-focus]` 抑制焦点环；每文档一个模态层栈、只有顶层吃 Escape、Tab 陷阱**让路给打开的菜单**；`data-modal-autofocus` 指定初始焦点（**不要**用 React `autoFocus`）；IME 守卫 `event.isComposing || keyCode === 229`。
+
+**图标**：`IconForkOutlineRegular` 与 `IconDeleteOutlineRegular` **不存在**（分别是 `IconBranchOutlineRegular` 与 `IconTrashOutlineRegular`）。因禁止 import，已从 primitives 的 `lib/index.js` 抄出原始 path 数据自绘。`.itemIcon svg{width:14px;height:14px}` 是 CSS 声明，会**覆盖** SVG 的 width/height 属性。
+
+**令牌**：`practices.md` 只允许 `--dsw-alias-*`，但 primitives 实际还用到 `--dsw-radius-md`、`--dsw-elevation-prominent`、`--ds-transition-duration` 等。已核实这些**全部存在于宿主主题的 `:root`**（416 个令牌定义），因此照抄原令牌并加字面兜底，而非改写成不存在的 alias 名。
+
+**Deviation from the research sketch**：研究建议用 `createPortal` 进 `document.body`。本插件改为**不 portal**——`shell.overlay` 本身已是全帧浮层，且 `react-dom` 是否在基线模块表中未经证实，省掉它就省掉一个未验证依赖。

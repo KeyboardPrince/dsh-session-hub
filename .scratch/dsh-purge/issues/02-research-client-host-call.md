@@ -26,3 +26,38 @@ Status: resolved
 由 research 子代理并行解决。
 
 ## Answer
+
+**`@Remote` 对第三方插件是关闭的**——真正的天花板不在装饰器语法，而在客户端：`dsh-api-gateway` 的 `$mount` 要求每个客户端传入字段都带 `mode: 'strict'` 的生成式 codec，而严格 codec 只有第一方 Typert TS 构建管线才会产出：
+
+```js
+if (codec.mode !== "strict") throw new Error(`client api: generated Remote ${endpoint} field ... has no strict codec`)
+```
+
+**结论：用宿主 Fetch 路由，走 `/api` 之下。**这是已发布包在用的、受支持的面。
+
+```js
+// index.js —— 宿主半
+export const inject = ['connection']
+export function apply(ctx) {
+  ctx.effect(() => ctx.connection.fetch.register({
+    path: '/api/dsh-purge.delete', methods: ['POST'], requestBody: 'buffered',
+    fetch: async (request) => { /* 已在 Connection 的 admit() 之后 */ },
+  }), 'dsh-purge: delete route')
+}
+```
+
+```js
+// client.js —— 客户端半，只需全局 fetch
+await fetch('api/dsh-purge.delete', {
+  method: 'POST', headers: { 'content-type': 'application/json' },
+  body: JSON.stringify({ sessionId }),
+})
+```
+
+**鉴权是自动的**：该路由位于 Connection 的 `/api` 路由之内，Host/Origin 栅栏 + 浏览器会话 cookie 在处理器运行**之前**就已应用。插件从不接触 token。URL 刻意写成**文档相对**（`api/...` 而非 `/api/...`），以便挂载前缀继续工作。
+
+**关键陷阱**：`dsh-host-webserver` **自身没有鉴权**（README 原文：无 TLS、无鉴权、无 origin 策略）。因此裸 `ctx.webServer.register` 用于破坏性操作会是一个**未鉴权端点**。必须走 `connection.fetch.register`，或照抄 `dsh-host-open-in-app` 的 `connection.requestRejection(req)` 守卫。
+
+**否决的备选**：通用 RPC 通道 `ctx.connection.rpc.handle('/chan', handler)` 功能完整且已鉴权，但**零个已发布包使用它**（全 907 个 `lib/*.js` 中 `rpc.handle(` 命中为 0）——漂移风险高于 Fetch 路由。
+
+**注意**：voice-input bundle 是个诱饵——它本身没有 `dsh.client`，真正的浏览器半在另一个第一方 TS 包里，走的是 codegen 路径，不可模仿。

@@ -1,7 +1,7 @@
 # 研究：删除一个会话需要清掉哪些磁盘与注册表状态
 
 Type: research
-Status: open
+Status: resolved
 
 ## Question
 
@@ -26,3 +26,25 @@ Status: open
 由 research 子代理并行解决。
 
 ## Answer
+
+**一个会话 = 1 个目录 + 1 个投影缓存文件 + ≤3 处 `workspace.json` id 槽。**没有 SQLite 文件，Windows 上没有锁文件，**绝不可碰 `attachments\`**（内容寻址、无引用计数、可能被别的会话共享）。
+
+精确产物（均已核实）：
+
+| 产物 | 路径 | 删除方式 |
+|---|---|---|
+| 会话目录 | `<DSH_HOME>\sessions\--<project-key>--\<encoded-id>\` | 文件系统递归删 |
+| 投影缓存 | `<DSH_HOME>\storages\session_projcache\sessions\<id>.json` | 文件系统删（无服务 API） |
+| 归档槽 | `workspace.json` → `global.archivedSessionIds` | `workspaceRegistry.unarchiveSession()` |
+| 置顶槽 | `workspace.json` → `global.pinnedSessionIds` | `workspaceRegistry.unpinSession()` |
+| 成员槽 | `workspace.json` → `tables.workspaces.<wid>.sessionIds` | **无需处理**：注册表按 header 校验并在读时过滤，下次变更时持久剪枝 |
+
+**顺序：注册表 → 缓存 → 会话目录最后。**理由：`archiveSession` 要求会话仍存在，所以归档清理必须在日志删除**之前**；崩溃在中途时留下的是「可见但未分组」的会话（可重试），而不是悬空 id。
+
+**路径推导**（已对真实磁盘验证，20/20 目录 round-trip）：不暴露在任何服务上，是持久化后端的私有字段；因此插件**扫描** `<root>\*\ <encoded-id>` 而不是硬编码 project key。`encodeSegment` 对真实 UUID 式 id 是恒等映射，且会把 `../` 转义成 `~002F`。
+
+**锁与活动会话**：Windows 用命名内核信号量、**无文件系统足迹**；README 明确说「目录删除在锁持有期间照常进行」——**锁不会阻止你，所以必须自己拒绝**。插件用 harness 自己的准入水闸 `workspace/session-activity` 判定（运行中的回合 / 后台任务 / 子代理 / 定时提醒），并回退到 `agents.get(id).status === 'running'`。
+
+**受支持 API：没有。**`sessionPersistence` / `sessionController` / `sessionQuery` / `sessionProjectionCache` 全无删除方法；`workspaceRegistry.delete` 删的是**工作区注册**并保留全部会话日志。README 原文三重佐证。所以删除必须由插件自己做文件系统操作——这正是本 effort 的核心结论。
+
+**风险点**：删除运行中的会话会让下一个写入批次**静默复活**日志；若在批次中途失败则 `drainPaused`，用户的回合以持久化写入错误告终。故运行中的会话**硬拒绝**。
