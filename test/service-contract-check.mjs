@@ -19,16 +19,52 @@ const wsSrc = readFileSync('C:/Users/Administrator/AppData/Local/Temp/pkg-uiwork
 check('shipped ui-workspace uses the same byId/retainedBy.mainView probe',
 	/ctx\.sessions\.list\.getSnapshot\(\)\.byId\)\.find\(\(row\) => \(row\.retainedBy\.mainView \?\? 0\) > 0\)/.test(wsSrc))
 
-// 3. `uiWorkspace` is the service name exposing startSession.
+/** The Session Controller's client half: the `sessions` service and refreshList. */
+const sessionCtrlSrc = readFileSync('C:/Users/Administrator/AppData/Local/Temp/dshpkgs/dsh-api-session-controller/lib/client.js', 'utf8')
+
+// 3. `uiWorkspace` is the service name exposing the navigation actions.
 //    It is provided by `Service`'s constructor (`super(ctx, "uiWorkspace")`),
 //    which is how Cordis registers a service name. The shipped bundle is
 //    tab-indented, so match on content rather than leading whitespace.
-check('client `uiWorkspace` service is provided with startSession',
+check('client `uiWorkspace` service is provided',
 	/super\(ctx,\s*"uiWorkspace"\)/.test(wsSrc) && /startSession\(workspaceId\)\s*\{/.test(wsSrc))
 
-// 4. The host route contract the client posts to.
+// 3b. `startSession` is the New Session action and CREATES a Session:
+//     startSession -> openWorkspace -> connectWorkspace -> reuseOrCreateBlank
+//     -> sessions.create(). It must never be used to leave a deleted Session's
+//     view, or deleting one row leaves a fresh blank Session behind.
 const hosted = readFileSync('C:/Users/Administrator/Desktop/plugin/dsh-purge/index.js', 'utf8')
 const client = readFileSync('C:/Users/Administrator/Desktop/plugin/dsh-purge/client.js', 'utf8')
+check('`startSession` is the New Session flow (creates a Session)',
+	/startSession\(workspaceId\)\s*\{[\s\S]{0,600}?this\.openWorkspace\(target\)/.test(wsSrc)
+	&& /reuseOrCreateBlank\(workspace\)\s*\{[\s\S]{0,600}?this\.sessions\.create\(/.test(wsSrc))
+check('the plugin never calls startSession',
+	// Match a real call: `get('uiWorkspace')` followed by `.startSession(`.
+	// The identifier alone appears in the comment explaining why it is banned.
+	!/get\(['"]uiWorkspace['"]\)[\s\S]{0,80}?\.startSession\s*[?(]/.test(client))
+
+// 3c. `openSession(target)` is the non-creating navigation the plugin uses.
+check('`openSession` is the non-creating navigation action',
+	/openSession\(target\)\s*\{\s*this\.replaceMain\(/.test(wsSrc)
+	&& /ctx\.get\('uiWorkspace'\)\?\.openSession\?\.\(/.test(client))
+
+// 3d. The archive set the plugin filters replacements by lives on `workspaces`,
+//     not on the sessions catalog.
+check('the archive set is read from the workspaces service',
+	/archivedSessionIds = \[\]/.test(readFileSync('C:/Users/Administrator/AppData/Local/Temp/dshpkgs/dsh-api-workspace-controller/lib/types/client/model.js', 'utf8'))
+	&& /ctx\.get\('workspaces'\)\?\.list\?\.getSnapshot\?\.\(\)\?\.archivedSessionIds/.test(client))
+
+// 3e. `refreshList()` is single-flight, which is why one refresh cannot drop a
+//     row when a pull was already running: the settle must re-pull.
+check('sessions.refresh() is single-flight (settle must re-pull)',
+	/refreshList\(\)\s*\{\s*if \(this\.listInflight !== null\) return this\.listInflight/.test(sessionCtrlSrc))
+
+// 3f. Deleting an archived row must release the archive membership, or the row
+//     survives as a ghost whose files are already gone.
+check('the plugin releases the archive membership on delete',
+	/ctx\.get\('uiWorkspace'\)\?\.unarchiveSession\?\.\(sessionId\)/.test(client))
+
+// 4. The host route contract the client posts to.
 const routePath = /const DELETE_ROUTE = '([^']+)'/.exec(hosted)[1]
 const clientPath = /const DELETE_ROUTE = '([^']+)'/.exec(client)[1]
 check('host route is under /api', routePath.startsWith('/api/'), routePath)

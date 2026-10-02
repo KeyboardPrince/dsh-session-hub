@@ -604,29 +604,97 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * Choose an existing Session to show once the current one is gone.
+		 *
+		 * A Session in the same working directory wins, so the view stays in
+		 * the Workspace the user was working in; a non-blank Session is
+		 * preferred over an untouched one. Archived Sessions are skipped,
+		 * because the harness refuses to open one. Nothing is created: when the
+		 * catalog holds no other row this returns undefined and the view is
+		 * left alone.
+		 *
+		 * @param ctx - the Client plugin context, for the archive set.
+		 * @param sessions - the Client sessions service, when present.
+		 * @param sessionId - the Session being destroyed.
+		 * @returns an id to open, or undefined when there is no other row.
+		 */
+		function replacementFor(ctx, sessions, sessionId) {
+			const snapshot = sessions?.list?.getSnapshot?.()
+			const ids = Array.isArray(snapshot?.ids) ? snapshot.ids : []
+			const byId = snapshot?.byId ?? {}
+			// The archive set lives on the workspaces service, not the catalog.
+			const archived = new Set(ctx.get('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds ?? [])
+			const others = ids.filter((id) => id !== sessionId && byId[id] !== undefined && !archived.has(id))
+			const cwd = byId[sessionId]?.cwd
+			return others.find((id) => byId[id].blank !== true && cwd !== undefined && byId[id].cwd === cwd)
+				?? others.find((id) => byId[id].blank !== true)
+				?? others[0]
+		}
+
+		/**
 		 * Bring the UI back in line with the deletion the Host just performed.
 		 *
 		 * The deletion happens entirely on the Host's filesystem, so nothing
-		 * here announces it: the sidebar list is pulled from the Host and
-		 * would otherwise keep showing the row until its next refresh. When
-		 * the deleted session is the one on screen, the view also has to leave
-		 * it — otherwise the app would sit on a conversation whose log no
-		 * longer exists.
+		 * here announces it: the sidebar catalog is pulled from the Host and
+		 * would otherwise keep showing the row. Three traps live in that pull,
+		 * and all are handled here.
 		 *
-		 * Both services are optional and read through `ctx.get`, so a
+		 * 1. `uiWorkspace.startSession()` must never be used to leave the view.
+		 *    Its contract is "Start a New Session flow and navigate to its
+		 *    Session" — it is the Ctrl+N action, and it CREATES a Session.
+		 *    Destroying one row must not leave a fresh blank Session behind, so
+		 *    the view moves to an existing Session instead, and stays put when
+		 *    the catalog has none.
+		 * 2. `sessions.refresh()` is single-flight: a pull already in flight
+		 *    when the deletion landed resolves with a list that still carries
+		 *    the deleted row, and no new pull is issued. The catalog is
+		 *    therefore re-checked and the pull repeated while the row is still
+		 *    listed, which is what makes the row actually disappear.
+		 * 3. An archived row is listed from the registry's archive set, not
+		 *    only from the catalog. Deleting an archived Session therefore has
+		 *    to drop that membership too, or the row survives as a ghost whose
+		 *    files are already gone. The Host does this in the same operation;
+		 *    the Client's own archive set is refreshed here so the row leaves
+		 *    the archived section without waiting for a reconnect.
+		 *
+		 * Every service is optional and read through `ctx.get`, so a
 		 * composition without them still deletes; it just refreshes later.
 		 *
 		 * @param ctx - the Client plugin context.
 		 * @param sessionId - the session that was deleted.
 		 */
-		function settleAfterDelete(ctx, sessionId) {
+		async function settleAfterDelete(ctx, sessionId) {
 			try {
 				const sessions = ctx.get('sessions')
-				// Was the deleted session the one the main view is showing?
 				const row = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
-				const onScreen = (row?.retainedBy?.mainView ?? 0) > 0
-				if (onScreen) ctx.get('uiWorkspace')?.startSession?.()
-				sessions?.refresh?.()
+				if ((row?.retainedBy?.mainView ?? 0) > 0) {
+					const replacement = replacementFor(ctx, sessions, sessionId)
+					if (replacement !== undefined) {
+						// Navigation is best-effort: an unknown or already-gone
+						// replacement must not stop the row from being removed.
+						try {
+							ctx.get('uiWorkspace')?.openSession?.(replacement)
+						} catch (reason) {
+							console.warn('dsh-purge: could not leave the deleted session', reason)
+						}
+					}
+				}
+
+				// Release the archive membership this row was listed from. The
+				// Host already dropped it; this only re-reads that state, and an
+				// id that is not archived resolves without writing.
+				try {
+					await ctx.get('uiWorkspace')?.unarchiveSession?.(sessionId)
+				} catch {
+					// Not archived, or no such service: the catalog pull below
+					// is still the row's removal path.
+				}
+
+				// Drop the row, then re-pull while a stale in-flight list keeps it.
+				for (let attempt = 0; attempt < 4; attempt++) {
+					await sessions?.refresh?.()
+					if (sessions?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined) return
+				}
 			} catch (reason) {
 				// Settling is cosmetic: the deletion already happened, so a
 				// failure here must not be reported as a failed deletion.
