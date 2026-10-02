@@ -254,17 +254,26 @@ async function purgeSession(ctx, sessionId) {
 	const cacheExisted = await exists(cachePath)
 
 	if (dirs.length === 0 && cacheExisted === false) {
-		const error = new Error('找不到这个会话的对话记录，它可能已经被删除。')
-		error.code = 'session-not-found'
-		throw error
+		// Nothing left to destroy: the log and the cache are already gone, but the
+		// sidebar may still be showing the row. That happens whenever an earlier
+		// deletion succeeded while the client failed to drop the row, and the user
+		// then clicks the stale row again. Refusing here would be technically
+		// truthful and practically useless, so treat the second click as an
+		// idempotent delete: release whatever registry references are still
+		// dangling so the ghost cannot come back, and report success.
+		const released = await releaseRegistryReferences(ctx, sessionId)
+		return { sessionId, removedDirs: 0, removedCache: false, released, alreadyGone: true }
 	}
 
+	// A missing session id is only valid when nothing at all is left; a
+	// malformed id is caught earlier, so reaching here with dirs === 0 still
+	// means the cache alone was present.
 	let removedDirs = 0
 	for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++
 	const removedCache = await removeIfPresent(cachePath)
 	const released = await releaseRegistryReferences(ctx, sessionId)
 
-	return { sessionId, removedDirs, removedCache, released, wasLive: isLive(ctx, sessionId) }
+	return { sessionId, removedDirs, removedCache, released, alreadyGone: false, wasLive: isLive(ctx, sessionId) }
 }
 
 /**

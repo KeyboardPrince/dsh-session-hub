@@ -18,14 +18,19 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
+import { assertSyntheticTarget, assertIsolatedHome, SYNTHETIC_MARKER } from './guard.mjs'
 
 const HOME = resolve(process.env.DSH_HOME ?? join(homedir(), '.dsh'))
 const ROOT = join(HOME, 'sessions')
 const CACHE_DIR = join(HOME, 'storages', 'session_projcache', 'sessions')
 const WORKSPACE_JSON = join(HOME, 'storages', 'workspace.json')
 
-/** Invented id: no real session can have this name. */
-const TARGET = 'session-dshpurge-selftest-0000-0000-000000000000'
+// This test deliberately runs against the live home so it can prove no real
+// session changes; the guard documents that opt-in explicitly.
+assertIsolatedHome(HOME, true)
+
+/** Invented id: carries the guard marker and can never match a real session. */
+const TARGET = `session-${SYNTHETIC_MARKER}-0000-0000-000000000000`
 /** A real project directory, so the scan has to discriminate. */
 const PROJECT = '--C-Users-Administrator-Desktop-plugin-dsh-purge--'
 const TARGET_DIR = join(ROOT, PROJECT, TARGET)
@@ -53,11 +58,8 @@ async function census() {
 
 const hashFile = async (path) => createHash('sha256').update(await readFile(path)).digest('hex')
 
-// --- Guard: the target must not already exist -------------------------------
-if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
-	console.error(`ABORT: ${TARGET} already exists; refusing to run against it.`)
-	process.exit(1)
-}
+// --- Guard: the target must be provably ours, and must not exist yet --------
+assertSyntheticTarget(TARGET, existsSync(TARGET_DIR) || existsSync(TARGET_CACHE))
 
 const before = await census()
 const workspaceHashBefore = await hashFile(WORKSPACE_JSON)

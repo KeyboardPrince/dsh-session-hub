@@ -195,7 +195,9 @@ check('click closes the menu first', normal.menu.includes(false), JSON.stringify
 // ---------------------------------------------------------------------------
 
 const requestStore = dialogEntry.options.inject().requestStore
-const dialogProps = { requestStore, t, settle: () => {} }
+/** Records every settle call, so a dropped prop cannot pass unnoticed. */
+const settleCalls = []
+const dialogProps = { requestStore, t, settle: (sessionId, result) => settleCalls.push([sessionId, result]) }
 
 // The row click above already filed a request, so clear it to test the empty case.
 requestStore.set(null)
@@ -225,11 +227,30 @@ check('dialog styles are present', styles.includes('.dshpurge-modal-dialog') && 
 check('styles use theme tokens', styles.includes('var(--dsw-alias-'))
 check('no class name leaks an unprefixed selector', !/\.(item|modal-root|button)\s*\{/.test(styles))
 
-// Confirm: runs the Host call, then clears the request.
+// Confirm: runs the Host call, clears the request, then settles the UI.
 confirm.props.onClick()
 await new Promise((resolve) => setTimeout(resolve, 0))
 check('confirm invokes the Host operation', ran === 1, `ran=${ran}`)
 check('confirm clears the pending request', requestStore.getSnapshot() === null)
+// Regression: `settle` is injected on the shell.overlay entry and must reach
+// the form through the dialog. Dropping it left the deleted row in the sidebar,
+// so the user could click a stale row and get "session not found".
+check('confirm calls settle so the sidebar drops the deleted row',
+	settleCalls.length === 1 && settleCalls[0][0] === 'session-test',
+	`settleCalls=${JSON.stringify(settleCalls)}`)
+
+// A throwing settle must not surface as a failed deletion.
+settleCalls.length = 0
+const throwing = { requestStore, t, settle: () => { throw new Error('refresh exploded') } }
+requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true }) })
+const throwingEls = walk(throwing && dialogEntry.component(throwing))
+const throwingConfirm = throwingEls.filter((el) => el.type === 'button').find((el) => el.props?.children === '确认删除')
+throwingConfirm.props.onClick()
+await new Promise((resolve) => setTimeout(resolve, 0))
+const afterThrow = walk(dialogEntry.component(throwing))
+check('a throwing settle does not leave an error in the dialog',
+	!JSON.stringify(afterThrow.map((el) => el.props?.children)).includes('refresh exploded'))
+check('a throwing settle still clears the request', requestStore.getSnapshot() === null)
 
 // ---------------------------------------------------------------------------
 

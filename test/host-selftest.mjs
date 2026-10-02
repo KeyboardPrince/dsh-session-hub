@@ -108,11 +108,18 @@ check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJEC
 const ws = JSON.parse(await readFile(join(HOME, 'storages', 'workspace.json'), 'utf8'))
 check('workspace.json untouched on disk (registry owns it)', ws.tables.workspaces.w1.sessionIds.length === 2)
 
-// 6. Deleting an already-deleted session reports not-found.
+// 6. Clicking a stale row (an already-deleted session) must self-heal, not
+//    refuse: this is the exact state a user reaches when an earlier deletion
+//    succeeded but the sidebar kept showing the row.
+registryCalls.length = 0
 res = await post({ sessionId: S1 })
 const gone = await res.json()
-check('reports an already-deleted session', res.status === 404 && gone.code === 'session-not-found',
-	`status ${res.status} code ${gone.code}`)
+check('a second click on an already-deleted session succeeds', res.status === 200 && gone.ok === true,
+	`status ${res.status} ${JSON.stringify(gone)}`)
+check('the idempotent delete reports nothing left to remove',
+	gone.removedDirs === 0 && gone.removedCache === false && gone.alreadyGone === true, JSON.stringify(gone))
+check('the idempotent delete still releases dangling registry references',
+	registryCalls.some(([m, id]) => m === 'unarchive' && id === S1), JSON.stringify(registryCalls))
 
 // 7. Idempotent second delete of S2 after manual directory loss.
 await rm(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true, force: true })

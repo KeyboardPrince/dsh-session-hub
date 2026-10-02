@@ -360,14 +360,15 @@ window.__ModuleLoader__.load({
 		 * The `shell.overlay` entry: one dialog per pending request.
 		 *
 		 * @param props.requestStore - the shared request store.
+		 * @param props.settle - UI reconciliation after a successful deletion.
 		 * @param props.t - locale lookup.
 		 * @returns the dialog, or null when nothing is pending.
 		 */
-		function DeleteConfirmDialog({ requestStore, t }) {
+		function DeleteConfirmDialog({ requestStore, settle, t }) {
 			const request = useSyncExternalStore(requestStore.subscribe, requestStore.getSnapshot)
 			if (request === null) return null
 			// Keyed by session so in-flight and error state die with each request.
-			return h(DeleteConfirmForm, { key: request.sessionId, request, requestStore, t })
+			return h(DeleteConfirmForm, { key: request.sessionId, request, requestStore, settle, t })
 		}
 
 		/**
@@ -394,7 +395,14 @@ window.__ModuleLoader__.load({
 					.then((result) => {
 						setDeleting(false)
 						requestStore.set(null)
-						settle(request.sessionId, result)
+						// Settling is cosmetic and must never be reported as a
+						// failed deletion: the Host has already destroyed the
+						// session by the time this runs.
+						try {
+							settle?.(request.sessionId, result)
+						} catch (reason) {
+							console.warn('dsh-purge: post-delete refresh failed', reason)
+						}
 					})
 					.catch((reason) => {
 						setDeleting(false)
