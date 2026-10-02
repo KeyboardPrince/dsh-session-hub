@@ -357,18 +357,49 @@ window.__ModuleLoader__.load({
 		// ---------------------------------------------------------------------
 
 		/**
-		 * The `shell.overlay` entry: one dialog per pending request.
+		 * The `shell.overlay` entry: one dialog per pending request, plus the
+		 * after-the-fact notice for a row that cannot leave yet.
 		 *
 		 * @param props.requestStore - the shared request store.
+		 * @param props.noticeStore - the shared notice store.
 		 * @param props.settle - UI reconciliation after a successful deletion.
 		 * @param props.t - locale lookup.
 		 * @returns the dialog, or null when nothing is pending.
 		 */
-		function DeleteConfirmDialog({ requestStore, settle, t }) {
+		function DeleteConfirmDialog({ requestStore, noticeStore, settle, t }) {
 			const request = useSyncExternalStore(requestStore.subscribe, requestStore.getSnapshot)
-			if (request === null) return null
+			const notice = useSyncExternalStore(noticeStore.subscribe, noticeStore.getSnapshot)
 			// Keyed by session so in-flight and error state die with each request.
-			return h(DeleteConfirmForm, { key: request.sessionId, request, requestStore, settle, t })
+			return h(Fragment, null,
+				request !== null && h(DeleteConfirmForm, { key: request.sessionId, request, requestStore, noticeStore, settle, t }),
+				notice !== null && h(DeleteNoticeDialog, { key: notice, notice, noticeStore, t }))
+		}
+
+		/**
+		 * The notice shown when a session was destroyed but the Host still holds
+		 * it in memory, so its row will only leave on the next restart.
+		 *
+		 * Saying nothing here was the original defect: the row stays, the dialog
+		 * closes, and the user is left with a session whose files are gone and no
+		 * explanation. DSH exposes no way for a plugin to evict a live host
+		 * session — the only disposer is owned by the fiber that created it — so
+		 * the notice states the one thing that actually clears it.
+		 *
+		 * @param props.notice - the notice key identifying the outcome.
+		 * @param props.noticeStore - the shared notice store.
+		 * @param props.t - locale lookup.
+		 * @returns the notice dialog.
+		 */
+		function DeleteNoticeDialog({ notice, noticeStore, t }) {
+			const close = () => noticeStore.set(null)
+			return h(PurgeModal, {
+				open: true,
+				onClose: close,
+				closeLabel: t('close'),
+				title: t('notice.title'),
+				description: t('notice.desc'),
+				footer: h(PurgeButton, { autoFocus: true, onClick: close }, t('notice.action')),
+			}, h('div', { className: 'dshpurge-status', role: 'status' }, t('notice.detail', { key: String(notice) })))
 		}
 
 		/**
@@ -376,11 +407,12 @@ window.__ModuleLoader__.load({
 		 *
 		 * @param props.request - the pending request.
 		 * @param props.requestStore - the shared request store.
+		 * @param props.noticeStore - the shared notice store.
 		 * @param props.settle - UI reconciliation after a successful deletion.
 		 * @param props.t - locale lookup.
 		 * @returns the dialog.
 		 */
-		function DeleteConfirmForm({ request, requestStore, settle, t }) {
+		function DeleteConfirmForm({ request, requestStore, noticeStore, settle, t }) {
 			const [deleting, setDeleting] = useState(false)
 			const [error, setError] = useState(null)
 			const close = () => {
@@ -392,17 +424,24 @@ window.__ModuleLoader__.load({
 				setDeleting(true)
 				setError(null)
 				request.run()
-					.then((result) => {
-						setDeleting(false)
-						requestStore.set(null)
+					.then(async (result) => {
 						// Settling is cosmetic and must never be reported as a
 						// failed deletion: the Host has already destroyed the
-						// session by the time this runs.
+						// session by the time this runs. It is awaited so a row
+						// that cannot leave yet produces its notice after the
+						// refresh attempts, not before.
+						let removed = false
 						try {
-							settle?.(request.sessionId, result)
+							removed = (await settle?.(request.sessionId, result)) === true
 						} catch (reason) {
 							console.warn('dsh-purge: post-delete refresh failed', reason)
 						}
+						setDeleting(false)
+						requestStore.set(null)
+						// The Host said the session was still held in memory, so
+						// its row comes back on the next pull no matter what the
+						// Client does. Say so instead of leaving a dead row.
+						if (!removed && result?.wasLive === true) noticeStore.set(request.sessionId)
 					})
 					.catch((reason) => {
 						setDeleting(false)
@@ -552,6 +591,10 @@ window.__ModuleLoader__.load({
 				'confirm.desc': '“{title}”的对话记录、工作区记录与缓存将被彻底清除，无法恢复。',
 				'confirm.action': '确认删除',
 				'confirm.pending': '正在删除…',
+				'notice.title': '记录已删除，但这一行还在',
+				'notice.desc': '对话记录和工作区数据已被彻底清除，无法恢复。',
+				'notice.detail': '这个会话当前还在 DSH 进程里运行着，所以它的条目会被重新列出来，直到重启 DSH 才会消失。重启后就不会再出现了。',
+				'notice.action': '知道了',
 				'cancel': '取消',
 				'close': '关闭',
 			},
@@ -562,6 +605,10 @@ window.__ModuleLoader__.load({
 				'confirm.desc': 'The conversation log, workspace records and cache for “{title}” will be destroyed. This cannot be undone.',
 				'confirm.action': 'Delete',
 				'confirm.pending': 'Deleting…',
+				'notice.title': 'Records deleted, but the row is still there',
+				'notice.desc': 'The conversation log and workspace data were destroyed. This cannot be undone.',
+				'notice.detail': 'This session is still held by the running DSH process, so its row keeps being listed and will only disappear after you restart DSH.',
+				'notice.action': 'Got it',
 				'cancel': 'Cancel',
 				'close': 'Close',
 			},
@@ -657,26 +704,27 @@ window.__ModuleLoader__.load({
 		 *    files are already gone. The Host does this in the same operation;
 		 *    the Client's own archive set is refreshed here so the row leaves
 		 *    the archived section without waiting for a reconnect.
-		 * 4. The deleted Session may still hold a live Client *reference*
-		 *    (`retainedBy.mainView`): it is the one on screen. The catalog is
-		 *    rebuilt from the Host list plus every resident reference
-		 *    (Session-Controller `projectList()` re-injects a row for each
-		 *    `this.scopes` entry, rebuilding it from the previous snapshot), and
-		 *    the sidebar does not filter on the `removed` flag — so an
-		 *    orphaned reference re-adds the row on every publish and no amount
-		 *    of refreshing removes it. Only releasing the reference clears it,
-		 *    which is why a restart used to be the only cure: the new process
-		 *    simply holds no reference. Navigating to another Session releases
-		 *    it (`replaceMain` releases the previous reference); when there is
-		 *    nothing to navigate to, the removal is announced to the Controller
-		 *    instead, which is the same path the harness uses for a Session that
-		 *    disappears on its own.
+		 * 4. The row can still be re-added by the HOST, and that is outside the
+		 *    Client's reach. The Host catalog is a union of persisted records and
+		 *    live sessions (`dsh-session-query/lib/index.js:95-116`,
+		 *    `SessionCorpus.listSessions()`), and the live part wins by id, so a
+		 *    session still attached in the Host's SessionStore is re-listed on
+		 *    EVERY pull no matter how often the Client refreshes. Only a process
+		 *    restart empties that store. Two earlier explanations for the
+		 *    surviving row were wrong and are deliberately not relied on here: a
+		 *    resident Client reference does NOT re-inject an ordinary row
+		 *    (`projectList()` re-injects only rows that have a
+		 *    `subagentAddress`), and a pull cannot resurrect a row either
+		 *    (`mergeOrderedBaseline` keeps only ids present in the fresh Host
+		 *    baseline). So when the Host reports the session was still live, the
+		 *    honest outcome is a notice, not a silent no-op.
 		 *
 		 * Every service is optional and read through `ctx.get`, so a
 		 * composition without them still deletes; it just refreshes later.
 		 *
 		 * @param ctx - the Client plugin context.
 		 * @param sessionId - the session that was deleted.
+		 * @returns whether the row is gone from the Client catalog.
 		 */
 		async function settleAfterDelete(ctx, sessionId) {
 			try {
@@ -697,7 +745,7 @@ window.__ModuleLoader__.load({
 				// Tell the Session Controller the Session is gone. This is the
 				// harness's own removal path (`handleSessionRemoved`): it records
 				// a `remove` mutation, so the id leaves `summaries` on the next
-				// publish and cannot be re-injected as a resident reference.
+				// publish.
 				try {
 					sessions?.handleSessionRemoved?.(sessionId)
 				} catch {
@@ -717,12 +765,14 @@ window.__ModuleLoader__.load({
 				// Drop the row, then re-pull while a stale in-flight list keeps it.
 				for (let attempt = 0; attempt < 4; attempt++) {
 					await sessions?.refresh?.()
-					if (sessions?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined) return
+					if (sessions?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined) return true
 				}
+				return false
 			} catch (reason) {
 				// Settling is cosmetic: the deletion already happened, so a
 				// failure here must not be reported as a failed deletion.
 				console.warn('dsh-purge: post-delete refresh failed', reason)
+				return false
 			}
 		}
 
@@ -737,6 +787,7 @@ window.__ModuleLoader__.load({
 			 */
 			apply(ctx) {
 				const requestStore = createStore(null)
+				const noticeStore = createStore(null)
 
 				ctx.effect(() => {
 					const existing = document.querySelector('style[data-dsh-purge]')
@@ -776,7 +827,8 @@ window.__ModuleLoader__.load({
 					locale: NS,
 					inject: () => ({
 						requestStore,
-						settle: (sessionId) => settleAfterDelete(ctx, sessionId),
+						noticeStore,
+						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
 					}),
 				}, DeleteConfirmDialog))
 			},

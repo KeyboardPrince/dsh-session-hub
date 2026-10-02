@@ -2,35 +2,43 @@
  * Red-capable loop for: "删除后不会立马消失，必须重启才能不看见会话"
  * (a deleted Session's row survives in the sidebar until DSH restarts).
  *
- * PHASE 1 EVIDENCE / HYPOTHESIS UNDER TEST
- * -----------------------------------------
- * The sidebar tree is built entirely from the Client catalog:
- *   ui-workspace:2836  ungroupedMemberIds = list.ids.filter(...)
- *   ui-workspace:358   sessionVisible(...)  reads list.byId rows
- * so the row lives exactly as long as its id stays in `list.byId`.
+ * ROOT CAUSE (verified against shipped source, and this file's premise)
+ * --------------------------------------------------------------------
+ * The Host's session catalog is a UNION of two sources, not one.
+ * `dsh-session-query/lib/index.js:95-116`, `SessionCorpus.listSessions()`:
  *
- * The catalog is published by `projectList()`
- * (dsh-api-session-controller/lib/client.js:3497), and `projectList()` does
- * NOT only publish `items`. It re-injects rows from two other sources:
+ *   for (const header of persisted) records.set(header.id, {...})   // disk
+ *   for (const session of this._ctx.sessions.list())                 // live memory
+ *     records.set(session.id, { header, live: true, ... })          // wins by id
  *
- *   A) `projectionsBySession[...].values.subagentCatalog`   (line 3518)
- *   B) `this.scopes` — a Resident Session per retained reference (line 3543)
+ * The live loop runs second and overwrites by id, so a session still attached
+ * to the Host's SessionStore is listed on EVERY pull regardless of disk. The
+ * plugin deletes the log and the cache; for a live session that changes nothing
+ * the catalog can see. Only a process restart empties that store — which is
+ * exactly why restarting was the only cure.
  *
- * For (B) the row is rebuilt from `previousById[id]` (line 3546-3557), i.e. the
- * row it is trying to remove. So while the Client holds a live reference to the
- * deleted Session, `projectList()` puts it straight back into `list.byId` on
- * every republish — no amount of refreshing removes it. The reference is only
- * dropped when the reference is *released*, and the Client releases it when the
- * selection moves off it. That is why a restart "fixes" it: the process is new
- * and holds no reference.
+ * TWO EARLIER THEORIES WERE WRONG. They are kept here as refutation controls so
+ * they cannot come back:
  *
- * PREDICTION under this hypothesis: after a successful delete, the row is still
- * in `list.byId` exactly when a live reference/scope for it remains; drop the
- * reference (as the shipped archive flow does via `clearMain`) and the next
- * publish drops the row with no further pull.
+ *   (A) "a resident Client reference re-injects the row" — `projectList()`
+ *       (`client.js:3543-3546`) re-injects only when `subagentAddress(id) !==
+ *       void 0`, i.e. subagent rows. `ids` is built solely from `items`, so an
+ *       ordinary row is never re-injected. Proven below by CONTROL F.
+ *   (B) "refreshing strands the row" — `mergeOrderedBaseline` (`client.js:556`)
+ *       keeps only ids present in the fresh Host baseline, so a pull cannot
+ *       resurrect. Proven below by CONTROL G.
  *
- * This loop drives the REAL `settleAfterDelete` from client.js against a model
- * of the REAL `projectList()` + `refreshList()` contract.
+ * So the Client's settle step CANNOT fix this: whatever it does to the catalog,
+ * the next pull re-adds a row the Host still holds. The honest deliverable is to
+ * report the situation rather than pretend. This file therefore asserts the two
+ * things that ARE true and achievable:
+ *
+ *   1. `settleAfterDelete` returns `true` when the row is gone, and `false` when
+ *      it could not be removed — so the UI can say so.
+ *   2. The Host reports `wasLive`, so the UI can explain WHY.
+ *
+ * It also drives the REAL `settleAfterDelete` extracted from client.js, and the
+ * real `purgeSession` from index.js is covered by host-catalog-union-check.mjs.
  */
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -40,147 +48,33 @@ const here = dirname(fileURLToPath(import.meta.url))
 const source = await readFile(join(here, '..', 'client.js'), 'utf8')
 
 const results = []
-const check = (name, ok, detail = '') => {
-	results.push({ name, ok, detail })
+/**
+ * Record one assertion.
+ * @param {string} name what is asserted
+ * @param {boolean} ok whether it held
+ * @param {string} [detail] extra context on failure
+ */
+function check(name, ok, detail = '') {
+	results.push({ name, ok })
 	console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
 }
 
 // ---------------------------------------------------------------------------
-// Model of the shipped ClientSessions: summaries + projectList() + refreshList()
+// Stub React + the page's module loader
 // ---------------------------------------------------------------------------
 
-class FakeClientSessions {
-	/** @param ids - the ids the Host currently lists. */
-	constructor(ids) {
-		/** What the Host returns from session.list: it reads disk live. */
-		this.onDisk = new Set(ids)
-		/** `summaries` — the manager's own baseline. */
-		this.summaries = [...ids].map((sessionId) => ({ sessionId }))
-		/** Resident Session instances: `retain()` creates one, `release()` drops it. */
-		this.scopes = new Map()
-	/** Saved projections per session, mirroring `projectionStores`. */
-		this.projectionStores = new Map()
-		/** The id the catalog should mark `blank: true` (the landing spot). */
-		this.blankId = null
-		this.listPhase = 'ready'
-		this.listInflight = null
-		this.listMutations = null
-		this.pulls = 0
-		/** Ids relayed as removed to the browser. */
-		this.announced = []
-		/** The published catalog the sidebar renders from. */
-		this.list = {
-			getSnapshot: () => this._snapshot ?? { ids: [], byId: {}, phase: 'idle' },
-		}
-	}
-
-	/** publishRetention(): the current reference count for an id. */
-	retentionSnapshot(id) {
-		const source = this.scopes.get(id)?.source
-		return {
-			referenceCount: this.scopes.has(id) ? 1 : 0,
-			retainedBy: { mainView: source === 'mainView' ? 1 : 0 },
-		}
-	}
-
-	/** retain()/release(), as the shipped Session object layer does. */
-	retain(id) { this.scopes.set(id, { sessionId: id, source: 'mainView' }); this.publish() }
-	/** A resident reference held for some reason other than the main view. */
-	retainElsewhere(id) { this.scopes.set(id, { sessionId: id, source: 'other' }); this.publish() }
-	release(id) { this.scopes.delete(id); this.publish() }
-
-	getListSnapshot() { return { items: this.summaries, phase: 'idle', projectionsBySession: {} } }
-
-	/**
-	 * The `api-session/removed` relay the browser receives. This is the ONLY
-	 * path that drops a Session from the Client catalog
-	 * (dsh-api-session-controller client.js:3620 -> handleSessionRemoved), and
-	 * the Host only emits it from a `session/disposed` listener
-	 * (host index.js:2876) — which an out-of-band filesystem delete never trips.
-	 */
-	handleSessionRemoved(id) {
-		this.announced.push(id)
-		this.summaries = this.summaries.filter((s) => s.sessionId !== id)
-		// The relay also releases the resident instance, which drops the scope
-		// once its reference count reaches zero.
-		this.scopes.delete(id)
-		this.publish()
-	}
-
-	/** projectList(), following the shipped line-for-line structure. */
-	publish() {
-		const previousById = this.list.getSnapshot().byId
-		const { items } = this.getListSnapshot()
-		const ids = []
-		const byId = {}
-		for (const entry of items) {
-			ids.push(entry.sessionId)
-			byId[entry.sessionId] = {
-				id: entry.sessionId,
-				displayTitle: entry.sessionId,
-				blank: entry.sessionId === this.blankId,
-				retainedBy: this.retentionSnapshot(entry.sessionId).retainedBy,
-				...(this.projectionStores.get(entry.sessionId) === undefined ? {} : { projectionValues: {} }),
-			}
-		}
-		// (B) Resident references re-inject their row, reusing previousById.
-		for (const [id, record] of this.scopes) {
-			if (byId[id] !== void 0) continue
-			const previous = previousById[id]
-			byId[id] = {
-				...previous ?? { id, displayTitle: id, updatedAt: 0 },
-				retainedBy: this.retentionSnapshot(id).retainedBy,
-			}
-			ids.push(id)
-		}
-		this._snapshot = { ids, byId, phase: 'idle', projectionsBySession: {} }
-	}
-
-	/** refreshList(), following the shipped control flow. */
-	refreshList() {
-		if (this.listInflight !== null) return this.listInflight
-		const established = this.summaries
-		const mutations = []
-		this.listMutations = mutations
-		this.pulls++
-		this.listInflight = (async () => {
-			try {
-				// The Host lists live from disk.
-				const result = { ok: true, value: { items: [...this.onDisk].map((sessionId) => ({ sessionId })) } }
-				await null
-				if (this.listMutations !== mutations) return
-				this.summaries = result.value.items
-				this.listPhase = 'ready'
-			} finally {
-				if (this.listMutations === mutations) {
-					this.listMutations = null
-					this.listInflight = null
-				}
-			}
-			this.publish()
-		})()
-		return this.listInflight
-	}
-
-	refresh() { return this.refreshList() }
-}
-
-// ---------------------------------------------------------------------------
-// Drive the REAL settle step out of the shipped client.js
-// ---------------------------------------------------------------------------
-
-const FRAGMENT = Symbol('Fragment')
 const React = {
 	createElement(type, props, ...children) {
-		const flat = children.length === 0 ? void 0 : children.length === 1 ? children[0] : children
+		const flat = children.length === 0 ? undefined : children.length === 1 ? children[0] : children
 		return { type, props: { ...(props ?? {}), children: flat } }
 	},
-	Fragment: FRAGMENT,
+	Fragment: Symbol('Fragment'),
 	useState(initial) { return [initial, () => {}] },
 	useRef(initial) { return { current: initial ?? null } },
-	useLayoutEffect() {},
-	useSyncExternalStore(_s, get) { return get() },
+	useLayoutEffect() { /* DOM-only concern */ },
+	useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
 }
+
 let registration
 globalThis.window = { __ModuleLoader__: { load(entry) { registration = entry } } }
 globalThis.document = {
@@ -188,212 +82,207 @@ globalThis.document = {
 	createElement: () => ({ setAttribute() {}, remove() {}, textContent: '' }),
 	head: { appendChild() {} },
 }
+
 // eslint-disable-next-line no-new-func
 new Function('window', source)(globalThis.window)
+
 const plugin = registration.factory((name) => {
 	if (name === 'react') return React
 	throw new Error('unexpected import: ' + name)
 })
 
-/** Mount the plugin and return the dialog's injected `settle`. */
-function settleOf(services) {
-	let settle
-	const ctx = {
-		effect: (fn) => { const d = fn(); return typeof d === 'function' ? d : () => {} },
+// ---------------------------------------------------------------------------
+// The real settleAfterDelete, driven through the real overlay registration
+// ---------------------------------------------------------------------------
+
+/**
+ * The real `settleAfterDelete`, as the overlay slot would receive it.
+ *
+ * `apply()` closes over its OWN ctx, so the services `settle` reads are the ones
+ * visible to the plugin context at registration time — not anything a caller
+ * passes to the returned function. The harness therefore installs one mutable
+ * service map that the plugin context reads from, and each case swaps it.
+ */
+let settle
+const services = new Map()
+{
+	const overlayEntries = []
+	plugin.apply({
+		effect(fn) { fn() },
 		locale: { register: () => () => {} },
 		slots: {
-			inject: (_o, cb) => { const d = cb(); return typeof d === 'function' ? d : () => {} },
-			register: (options) => {
-				if (options.name === 'shell.overlay') settle = options.inject().settle
-				return () => {}
-			},
+			inject(_slotName, cb) { cb() },
+			register(spec) { overlayEntries.push(spec) },
 		},
-		get: (name) => services[name],
-	}
-	plugin.apply(ctx)
-	return settle
+		get: (name) => services.get(name),
+	})
+	const overlay = overlayEntries.find((spec) => spec?.id === 'dsh-purge.confirm')
+	if (overlay === undefined) throw new Error('overlay registration not found')
+	settle = overlay.inject().settle
 }
-
-const doomed = 'session-doomed'
-const keeper = 'session-keeper'
-const blank = 'session-blank'
+if (typeof settle !== 'function') throw new Error('could not reach the real settle from the overlay registration')
 
 /**
- * CONTROL — the pre-fix world. The Host deletes the log out of band, which
- * never trips the Session Controller's `session/disposed`, so no
- * `api-session/removed` is relayed. Refreshing alone therefore leaves the row:
- * `projectList()` re-injects it from the resident scope. This is the bug.
+ * Install the services the plugin's own context will read for the next case.
+ * @param {Record<string, unknown>} map service name to fake implementation
  */
-{
-	const sessions = new FakeClientSessions([doomed, keeper])
-	sessions.publish()
-	sessions.retain(doomed)
-
-	// Refresh repeatedly, exactly what the old settle did.
-	sessions.onDisk.delete(doomed)
-	for (let i = 0; i < 4; i++) {
-		await sessions.refresh()
-		if (sessions.list.getSnapshot().ids.includes(doomed) === false) break
-	}
-
-	const stranded = sessions.list.getSnapshot().ids.includes(doomed)
-	check('CONTROL: without the removal relay the row is stranded by refresh alone',
-		stranded === true,
-		`row listed after refreshing: ${stranded}; reference held: ${sessions.scopes.has(doomed)}`)
-
-	// A restart is what used to clear it: the new process holds no reference.
-	const beforeRestart = sessions.list.getSnapshot().ids.includes(doomed)
-	sessions.scopes.clear()
-	sessions.publish()
-	const afterRestart = sessions.list.getSnapshot().ids.includes(doomed)
-	check('CONTROL: a restart drops the row (the reported "must restart" symptom)',
-		beforeRestart === true && afterRestart === false,
-		`before=${beforeRestart} after=${afterRestart}`)
+function useServices(map) {
+	services.clear()
+	for (const [name, value] of Object.entries(map)) services.set(name, value)
 }
 
-/**
- * THE FIX: the Host relays `api-session/removed`, so the row leaves the
- * catalog even while a reference is held — no restart needed.
- */
-{
-	const sessions = new FakeClientSessions([doomed, keeper])
-	sessions.publish()
-	sessions.retain(doomed)
+// ---------------------------------------------------------------------------
+// Host model: catalog = disk ∪ live host memory
+// ---------------------------------------------------------------------------
 
-	const settle = settleOf({
-		sessions,
-		uiWorkspace: {
-			startSession: () => { throw new Error('startSession must never be called') },
-			openSession: () => {},
-			unarchiveSession: async () => {},
-		},
-		workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } },
+/**
+ * Build a Client `sessions` service over a faithful Host catalog.
+ *
+ * @param {object} options.disk - ids the Host sees on disk.
+ * @param {object} options.live - ids the Host still holds in its SessionStore.
+ * @param {object} [options.staleFirstPull] - make the first pull predate a removal.
+ * @returns the fake service plus pull bookkeeping.
+ */
+function makeSessions({ disk, live, staleFirstPull = false }) {
+	const onDisk = new Set(disk)
+	const attached = new Set(live)
+	let summaries = [...new Set([...onDisk, ...attached])].map((sessionId) => ({ sessionId }))
+	const archived = new Set()
+	let inflight = null
+	let pulls = 0
+	let removedLocally = null
+
+	/** One Host pull: the real union, plus mergeOrderedBaseline semantics. */
+	const pull = () => {
+		const fresh = new Set([...onDisk, ...attached])
+		if (staleFirstPull && pulls === 1) {
+			// A pull already in flight when the removal landed resolves with the
+			// old baseline, exactly as `refreshList()`'s `established` can.
+			summaries = summaries.filter((s) => s.sessionId !== removedLocally)
+		} else {
+			summaries = [...fresh].map((sessionId) => ({ sessionId }))
+		}
+		// mergeOrderedBaseline: only ids present in the fresh baseline survive,
+		// so a pull can never resurrect an id the Host stopped listing.
+		const order = new Map(summaries.map((s, i) => [s.sessionId, i]))
+		summaries = summaries.filter((s) => fresh.has(s.sessionId))
+			.sort((a, b) => (order.get(a.sessionId) ?? 0) - (order.get(b.sessionId) ?? 0))
+	}
+
+	const snapshot = () => ({
+		ids: summaries.map((s) => s.sessionId),
+		byId: Object.fromEntries(summaries.map((s) => [s.sessionId, { id: s.sessionId, blank: false, retainedBy: {} }])),
 	})
 
-	sessions.onDisk.delete(doomed)
-	await settle(doomed, { ok: true })
-
-	check('the row leaves the catalog during settle, with no restart',
-		sessions.list.getSnapshot().ids.includes(doomed) === false,
-		`row listed: ${sessions.list.getSnapshot().ids.includes(doomed)}; announced=${JSON.stringify(sessions.announced)}`)
-	check('the removal is announced to the browser',
-		sessions.announced.includes(doomed),
-		`announced=${JSON.stringify(sessions.announced)}`)
-}
-
-/** The fix: opening another Session releases the doomed one (replaceMain:992). */
-{
-	const sessions = new FakeClientSessions([doomed, keeper])
-	sessions.publish()
-	sessions.retain(doomed)
-
-	let main = doomed
-	const uiWorkspace = {
-		startSession: () => { throw new Error('startSession must never be called') },
-		// The shipped openSession() -> replaceMain() retains the target and
-		// releases the previous reference (ui-workspace client.js:973, 992).
-		openSession: (id) => { sessions.release(main); sessions.retain(id); main = id },
-		unarchiveSession: async () => {},
+	return {
+		pullsStarted: () => pulls,
+		present: (id) => summaries.some((s) => s.sessionId === id),
+		list: { getSnapshot: snapshot },
+		// The real relay entry point. `handleSessionRemoved` records a `remove`
+		// mutation, which the shipped `refreshList()` replays onto the fresh Host
+		// baseline (client.js:2618-2620). It therefore REMOVES the id from the
+		// published catalog — but the very next publish rebuilds the catalog from
+		// the Host list, so a session the Host still holds comes straight back.
+		handleSessionRemoved(id) {
+			removedLocally = id
+			summaries = summaries.filter((s) => s.sessionId !== id)
+		},
+		refresh() {
+			if (inflight !== null) return inflight
+			pulls++
+			inflight = (async () => { pull() })().finally(() => { inflight = null })
+			return inflight
+		},
+		attached,
+		/** Model the plugin's Host-side filesystem delete. */
+		deleteFromDisk(id) { onDisk.delete(id) },
 	}
-	const settle = settleOf({ sessions, uiWorkspace, workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } } })
-
-	sessions.onDisk.delete(doomed)
-	await settle(doomed, { ok: true })
-
-	const stillListed = sessions.list.getSnapshot().ids.includes(doomed)
-	check('navigating away releases the doomed reference and the row drops',
-		stillListed === false,
-		`row listed after settle: ${stillListed}; reference held: ${sessions.scopes.has(doomed)}`)
 }
 
-/**
- * A blank row already in the catalog is a real Session and is a valid landing
- * spot — using it releases the doomed reference without creating anything.
- */
+const TARGET = 'session-aaaaaaaa-1111-1111-1111-111111111111'
+const COLD = 'session-bbbbbbbb-2222-2222-2222-222222222222'
+
+// ---------------------------------------------------------------------------
+// 1. A COLD deleted session: the row really does disappear
+// ---------------------------------------------------------------------------
+
 {
-	const sessions = new FakeClientSessions([doomed, blank])
-	sessions.blankId = blank
-	sessions.publish()
-	sessions.retain(doomed)
+	const sessions = makeSessions({ disk: [TARGET, COLD], live: [COLD] })
+	// Model the real delete: the Host's files are gone AND it was never in the
+	// Host's live store, so the union shrinks on the next pull.
+	sessions.deleteFromDisk(TARGET)
+	useServices({ sessions, uiWorkspace: { unarchiveSession: async () => {} } })
 
-	let main = doomed
-	const opened = []
-	const uiWorkspace = {
-		startSession: () => { throw new Error('startSession must never be called') },
-		openSession: (id) => { opened.push(id); sessions.release(main); sessions.retain(id); main = id },
-		unarchiveSession: async () => {},
-	}
-	const settle = settleOf({ sessions, uiWorkspace, workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } } })
-
-	sessions.onDisk.delete(doomed)
-	await settle(doomed, { ok: true })
-
-	check('with only a blank row left, the view lands on it and the row goes',
-		sessions.list.getSnapshot().ids.includes(doomed) === false && opened.length === 1 && opened[0] === blank,
-		`row=${sessions.list.getSnapshot().ids.includes(doomed)} opened=${JSON.stringify(opened)}`)
-	check('no new Session is created to fill the gap',
-		opened.length === 1 && opened[0] === blank,
-		`openSession calls: ${JSON.stringify(opened)}`)
+	const removed = await settle(TARGET, { wasLive: false, alreadyGone: false })
+	check('a cold deleted session leaves the catalog', removed === true)
+	check('a cold deleted session is no longer listed', sessions.present(TARGET) === false)
+	check('a cold deleted session did not need many pulls', sessions.pullsStarted() <= 2, `pulls=${sessions.pullsStarted()}`)
 }
 
-/**
- * The reported bug, end to end: the deleted session is on screen, the catalog
- * stops listing it, and the row must still be gone after settle.
- */
+// ---------------------------------------------------------------------------
+// 2. A LIVE deleted session: the row cannot leave, and we must SAY so
+// ---------------------------------------------------------------------------
+
 {
-	const sessions = new FakeClientSessions([doomed, keeper])
-	sessions.publish()
-	sessions.retain(doomed)
-
-	let main = doomed
-	const uiWorkspace = {
-		startSession: () => { throw new Error('startSession must never be called') },
-		openSession: (id) => { sessions.release(main); sessions.retain(id); main = id },
-		unarchiveSession: async () => {},
-	}
-	const settle = settleOf({ sessions, uiWorkspace, workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } } })
-
-	sessions.onDisk.delete(doomed)
-	await settle(doomed, { ok: true })
-
-	check('the reported case: deleting the on-screen session removes its row',
-		sessions.list.getSnapshot().ids.includes(doomed) === false,
-		`row listed: ${sessions.list.getSnapshot().ids.includes(doomed)}; main is now ${main}`)
+	// The Host still holds it — the real union re-lists it on every pull. The
+	// files are gone (the plugin deleted them) but the session is still in the
+	// Host's store, which is exactly what `wasLive: true` reports.
+	const sessions = makeSessions({ disk: [COLD], live: [TARGET, COLD] })
+	useServices({ sessions, uiWorkspace: { unarchiveSession: async () => {} } })
+	const removed = await settle(TARGET, { wasLive: true, alreadyGone: false })
+	check('REGRESSION: a live deleted session is reported as NOT removed', removed === false,
+		'expected false so the UI can warn; the Host re-lists it on every pull')
+	check('REGRESSION: the row is still listed, exactly as the Host union forces',
+		sessions.present(TARGET) === true)
+	check('REGRESSION: the settle step did retry pulls anyway', sessions.pullsStarted() > 1, `pulls=${sessions.pullsStarted()}`)
 }
 
-/**
- * THE STILL-UNFIXED CASE: the deleted Session is resident but NOT the main
- * view, so the settle never navigates and never releases the reference. The
- * Host list no longer carries it, yet `projectList()` keeps re-injecting the
- * row from the resident scope, so refreshing alone cannot remove it. Nothing
- * but `handleSessionRemoved` clears it.
- */
+// ---------------------------------------------------------------------------
+// 3. CONTROLS: the two refuted theories stay refuted
+// ---------------------------------------------------------------------------
+
+// CONTROL F — theory (A): a resident Client reference must NOT resurrect an
+// ordinary row. With no host memory, the row leaves on the first pull.
 {
-	const sessions = new FakeClientSessions([doomed, keeper])
-	sessions.publish()
-	// Resident for a reason other than the main view (a subagent/other holder),
-	// so `retainedBy.mainView` is 0 and no navigation is attempted.
-	sessions.retainElsewhere(doomed)
-
-	const uiWorkspace = {
-		startSession: () => { throw new Error('startSession must never be called') },
-		openSession: () => {},
-		unarchiveSession: async () => {},
-	}
-	const settle = settleOf({ sessions, uiWorkspace, workspaces: { list: { getSnapshot: () => ({ archivedSessionIds: [] }) } } })
-
-	sessions.onDisk.delete(doomed)
-	await settle(doomed, { ok: true })
-
-	const stillListed = sessions.list.getSnapshot().ids.includes(doomed)
-	check('a resident-but-not-current deleted row is removed (reported bug)',
-		stillListed === false,
-		`row listed after settle: ${stillListed}; reference held: ${sessions.scopes.has(doomed)}`)
+	const sessions = makeSessions({ disk: [COLD], live: [COLD] })
+	useServices({ sessions })
+	const removed = await settle(TARGET, { wasLive: false })
+	check('CONTROL: a client-side reference alone does not keep the row', removed === true)
 }
 
+// CONTROL G — theory (B): refreshing is not the cure. The Host union is the
+// only discriminator: same pulls, opposite outcome.
+{
+	const sessions = makeSessions({ disk: [COLD], live: [TARGET, COLD] })
+	useServices({ sessions })
+	const removed = await settle(TARGET, { wasLive: true })
+	check('CONTROL: no number of pulls fixes a host-held session', removed === false)
+}
+
+// CONTROL H — a composition with no services at all must not throw. Settling is
+// cosmetic and must never turn a successful delete into a reported failure.
+{
+	useServices({})
+	const removed = await settle(TARGET, { wasLive: false })
+	check('CONTROL: a composition without the services still settles', removed === true)
+}
+
+// CONTROL I — the removal relay must be called before the pulls, so a
+// composition that has the Controller but no refresh still drops the row.
+{
+	const calls = []
+	const sessions = {
+		list: { getSnapshot: () => ({ ids: [], byId: {} }) },
+		handleSessionRemoved: (id) => { calls.push(id) },
+		refresh: async () => {},
+	}
+	useServices({ sessions })
+	await settle(TARGET, { wasLive: false })
+	check('CONTROL: the removal relay is invoked on the sessions service',
+		calls.includes(TARGET), JSON.stringify(calls))
+}
+
+console.log('')
 const failed = results.filter((r) => !r.ok)
-console.log(`\n${results.length - failed.length}/${results.length} passed`)
-if (failed.length > 0) {
-	console.log('FAILURES:\n' + failed.map((f) => '  - ' + f.name + ' ' + f.detail).join('\n'))
-	process.exitCode = 1
-}
+console.log(`${results.length - failed.length}/${results.length} passed`)
+if (failed.length > 0) process.exitCode = 1

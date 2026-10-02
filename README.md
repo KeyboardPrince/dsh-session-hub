@@ -33,10 +33,65 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 
 **不碰** `attachments\`（内容寻址、无引用计数、可能被别的会话共享）。
 
-## 删除后界面如何收尾
+## 删除后界面如何收尾，以及一个改不掉的限制
 
-删除发生在宿主文件系统上，客户端不会收到任何通知，所以侧边栏会继续显示那一行，直到它下一次
-拉取会话目录。这里有三个坑，都已修好并被测试锁住：
+### 根因：宿主的会话目录是「磁盘 ∪ 内存」的并集
+
+DSH 的会话列表不是从磁盘读的单一来源。`dsh-session-query/lib/index.js:95-116`
+（`SessionCorpus.listSessions()`）把两个来源合并：
+
+```js
+for (const header of persisted) records.set(header.id, { ... })   // 磁盘上的持久化会话
+for (const session of this._ctx.sessions.list()) {                 // 宿主内存里活着的会话
+    records.set(session.id, { header, live: true, ... })          // 后写覆盖先写，按 id 赢
+}
+```
+
+内存那一轮**跑在后面并按 id 覆盖**。所以只要会话还挂在宿主的 `SessionStore` 上，**每一次拉取都会
+重新列出它，跟磁盘上有没有文件毫无关系**。本插件删掉日志和缓存之后，对一个活着的会话来说
+目录里看到的东西没有任何变化——这就是「删除后不会立马消失，必须重启才能不看见会话」的真正原因。
+
+**只有重启能清掉它**，因为新进程的 `SessionStore` 是空的。
+
+### 为什么插件改不掉
+
+一个会话离开 `SessionStore` 只有一条路：`SessionStore.enter()` 返回的那个 disposer
+（`dsh-session/lib/index.js:1767 detachEntered`，它执行 `this.store.delete` 并发出
+`session/disposed`）。全代码库只有这一处 `this.store.delete(entry.id)`，而 `sessions.enter`
+在整个 asar 里**只被调用过一次**——`dsh-agent-loop/lib/index.js:1748`。那个 disposer 归
+**创建会话的那个 fiber** 所有；`AgentHandle.dispose()` 同样只交给它的持有者（README 原文：
+*"only its holder can tear the agent down"*）。公开的 `ctx.sessions` / `ctx.agents` /
+`ctx.sessionController` 上**没有任何**删除或驱逐方法，宿主事件目录里也**不存在**空闲/LRU/超时
+驱逐事件。`workspace/session-stop` 只取消回合，不销毁会话。
+
+所以：**插件能删文件，但无法让一个活着的宿主会话变成死的。** 这一条已由两个独立来源交叉验证
+（本仓库的 `test/host-catalog-union-check.mjs`，以及一次独立的全代码库排查）。
+
+### 那插件做的是什么
+
+不假装能删掉，而是**说清楚**：
+
+- 宿主在删除前后测量该会话是否仍在本进程内（同时查 `ctx.sessions` 和 `ctx.agents`——**两者不是
+  同一个集合**，只查 agent 会漏掉「有会话没 agent」的情况，那会误报"已完成"），把结果作为
+  `wasLive` 随响应返回。
+- 客户端在 `settle` 之后检查这一行是否真的离开了目录。**留下了**且宿主说 `wasLive` 为真时，
+  弹出一个说明：记录已彻底清除、无法恢复，但这一行会**在重启 DSH 后消失**。
+
+已经删干净、宿主也不持有它的会话（绝大多数情况）仍然**立刻消失**，不会有任何提示。
+
+### 两个曾经被写错、现已纠正的结论
+
+之前的注释和测试锁定过两个**错误**的机制，现已按真源更正，并由 CONTROL 用例钉住，防止回退：
+
+1. ❌「客户端的**常驻引用**把行复活了」——**错**。`projectList()`（client.js:3543-3546）只为
+   `subagentAddress(id) !== undefined` 的**子代理**行重新注入；`ids` 只由 `items` 构成。普通会话
+   根本走不到那两行。
+2. ❌「刷新救不回这一行」——**错**。`mergeOrderedBaseline`（client.js:556-580）只保留新基线里
+   存在的 id，**拉取不可能复活**任何行。
+
+`catalog-refresh-check.mjs` 的 CONTROL F / G / H 用例分别证明这三点在修复前后都成立。
+
+### 顺带修好的三个坑
 
 1. **绝不能调用 `uiWorkspace.startSession()` 来「离开」被删的会话。** 它的官方契约是
    *"Start a New Session flow and navigate to its Session"* —— 它就是 Ctrl+N 的「新会话」动作，
@@ -44,26 +99,19 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
    sessions.create()`。用它收尾会让「删掉一行」变成「凭空多出一个空白会话」。
    现在的做法是跳到**另一个已存在的会话**（优先同一工作目录，且从不选已归档的），目录里没有别的
    行时可以用已存在的空白会话兜底；绝不会新建。
-2. **必须主动通知浏览器会话已被删除。** 客户端删除一行只有一条路径：`api-session/removed`
-   转发（session-controller client.js:3620 → `handleSessionRemoved`）。而宿主只在
-   `session/disposed` 时发这个事件（index.js:2876）——那是会话控制器自己销毁会话才会触发的。
-   本插件直接在文件系统上删除日志，**永远不会触发那个事件**，客户端因此完全不知情。
-   这正是「删除后不会立马消失，必须重启才能不看见会话」的根因：刷新只是重新拉取列表，
-   而 `projectList()` 会为每个**常驻引用**把行重新注入（client.js:3543，引用 `previousById`），
-   所以只要那个引用还在，刷新多少次都会把行加回来。宿主现在在删除后主动
-   `ctx.emit('api-session/removed', sessionId)`，与控制器自身的做法一致。
+2. **必须主动通知浏览器。** 客户端删除一行只有一条路径：`api-session/removed` 转发
+   （session-controller client.js:3618 → `handleSessionRemoved` → `remove` 变更）。宿主只在
+   `session/disposed` 时自发这个事件，而本插件是直接在文件系统上删除的，永远不会触发它。
+   宿主现在在删除后主动 `ctx.emit('api-session/removed', sessionId)`，与控制器自身做法一致。
+   注意这一步**必要但不充分**——宿主只要还持有该会话，下一次拉取就会把它加回来。
 3. **必须解除工作区成员资格。** `workspaceRegistry` 的 `sessionIds` getter 会按 header 索引过滤，
    但那个索引 `sessionPaths` 是**启动时**从 `listStoredHeaders()` 建的，运行期只增不减；
-   `reportFilteredCandidates()` 对这种残留 id 只打一条警告、**从不修剪**。所以启动后才被删除的
-   会话会永远留在成员列表里，只有重启才清掉。宿主现在会调用 `detachSession`。
+   `reportFilteredCandidates()` 对这种残留 id 只打一条警告、**从不修剪**。宿主现在会调用
+   `detachSession`。（这一条正是你看到「变为未分组」的原因——归属摘掉了，但行还在内存里。）
 
 此外，**归档行是从注册表的归档集合渲染的，而不是只从会话目录**。所以删除归档会话时必须同时释放
-那份归档成员资格，否则该行会以「文件已删、行还在」的幽灵形态留下。宿主侧已在同一次删除里释放
-（`unarchiveSession` + `detachSession`），客户端侧再调一次 `uiWorkspace.unarchiveSession()` 把
-界面那份状态拉齐。
-
-`tests/catalog-refresh-check.mjs` 里有两个 **CONTROL** 用例，专门锁定上面第 2 点描述的机制：
-不经过移除通知时，反复刷新也留得住那一行，而清空引用（等价于重启）才会让它消失。
+那份归档成员资格。宿主侧已在同一次删除里释放（`unarchiveSession` + `detachSession`），客户端侧
+再调一次 `uiWorkspace.unarchiveSession()` 把界面那份状态拉齐。
 
 ## 安全设计
 
@@ -96,27 +144,36 @@ Harness 客户端包——菜单行与弹窗的标记与 CSS 是从官方 primit
 ## 测试
 
 ```powershell
-node test/guard-check.mjs              # 自测护栏本身，9 项
-node test/host-selftest.mjs            # 假 DSH_HOME，21 项
-node test/client-selftest.mjs          # 桩 React 驱动，36 项
-node test/path-resolution-check.mjs    # 对真实磁盘验证路径推导，10 项
-node test/e2e-real-home.mjs            # 对真实 home 跑真代码，16 项
-node test/service-contract-check.mjs   # 对已装包校验用到的服务契约，18 项
-node test/settle-check.mjs             # 删除后收尾逻辑的回归测试，14 项
-node test/catalog-refresh-check.mjs    # 「必须重启才消失」的机制与修复，9 项
+node test/guard-check.mjs                 # 自测护栏本身，9 项
+node test/host-selftest.mjs               # 假 DSH_HOME，21 项
+node test/client-selftest.mjs             # 桩 React 驱动，40 项
+node test/path-resolution-check.mjs       # 对真实磁盘验证路径推导，10 项
+node test/e2e-real-home.mjs               # 对真实 home 跑真代码，16 项
+node test/service-contract-check.mjs      # 对已装包校验用到的服务契约，18 项
+node test/settle-check.mjs                # 删除后收尾逻辑的回归测试，14 项
+node test/catalog-refresh-check.mjs       # 目录并集机制与收尾契约，10 项
+node test/host-catalog-union-check.mjs    # 宿主并集：把那条限制钉成测试，20 项
 ```
 
-共 **133 项**。三个契约/回归套件都做过**变红验证**——把旧实现放回去，确认它们真的抓得住这个
-bug，而不是碰巧通过：
+共 **158 项**。每个回归套件都做过**变红验证**——把旧实现或错误实现放回去，确认它真的抓得住
+这个 bug，而不是碰巧通过：
 
-| 套件 | 现在 | 退回旧实现 |
+| 套件 | 现在 | 退回错误实现 |
 |---|---|---|
 | `settle-check.mjs` | 14/14 | 4/14 |
 | `service-contract-check.mjs` | 18/18 | 16/18 |
-| `catalog-refresh-check.mjs` | 9/9 | 6/9 |
+| `catalog-refresh-check.mjs` | 10/10 | 6/10 |
+| `client-selftest.mjs`（通知不弹） | 40/40 | 37/40 |
+| `host-catalog-union-check.mjs`（`wasLive` 写死 false） | 20/20 | 17/20 |
+| `host-catalog-union-check.mjs`（`isLive` 只查 agents） | 20/20 | 19/20 |
 
-`catalog-refresh-check.mjs` 里的两个 **CONTROL** 用例在两边都通过：它们锁定的是机制本身
-（没有移除通知时刷新救不回那一行，重启才行），而不是修复。
+最后一行值得单独说：`isLive` **必须同时查 `ctx.sessions` 和 `ctx.agents`**。只查 agent 会漏掉
+「挂在 store 里但没有 agent」的会话，于是宿主会报 `wasLive: false`，界面就会承诺一个永远不会
+发生的移除。`host-catalog-union-check.mjs` 的 CONTROL F 专门钉住这个形状。
+
+`host-catalog-union-check.mjs` 里那条 `KNOWN LIMIT` 用例**预期通过**，它断言的正是那个改不掉的
+限制本身（宿主还持有时，删除后仍会被列出）——把「我们做不到什么」写成测试，比让它悄悄
+不存在要好。
 
 `e2e-real-home.mjs` 会**在真实 harness home 里**创建一个专门发明的会话 id（不可能与真实会话冲突），
 删除它，并断言其余全部真实会话目录、缓存文件与 `workspace.json` **逐字节不变**。

@@ -194,14 +194,24 @@ check('click closes the menu first', normal.menu.includes(false), JSON.stringify
 // Dialog behaviour
 // ---------------------------------------------------------------------------
 
-const requestStore = dialogEntry.options.inject().requestStore
+const injected = dialogEntry.options.inject()
+const requestStore = injected.requestStore
+const noticeStore = injected.noticeStore
 /** Records every settle call, so a dropped prop cannot pass unnoticed. */
 const settleCalls = []
-const dialogProps = { requestStore, t, settle: (sessionId, result) => settleCalls.push([sessionId, result]) }
+const dialogProps = {
+	requestStore,
+	noticeStore,
+	t,
+	// Mirrors production: settle is async and reports whether the row left.
+	settle: async (sessionId, result) => { settleCalls.push([sessionId, result]); return true },
+}
 
 // The row click above already filed a request, so clear it to test the empty case.
 requestStore.set(null)
-check('dialog renders nothing with no request', dialogEntry.component(dialogProps) === null)
+noticeStore.set(null)
+check('dialog renders no dialog with no request', dialogEntry.component(dialogProps) === null
+	|| walk(dialogEntry.component(dialogProps)).find((el) => el.props?.role === 'dialog') === undefined)
 
 let ran = 0
 requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => { ran++; return { ok: true } } })
@@ -241,7 +251,12 @@ check('confirm calls settle so the sidebar drops the deleted row',
 
 // A throwing settle must not surface as a failed deletion.
 settleCalls.length = 0
-const throwing = { requestStore, t, settle: () => { throw new Error('refresh exploded') } }
+const throwing = {
+	requestStore,
+	noticeStore,
+	t,
+	settle: async () => { throw new Error('refresh exploded') },
+}
 requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true }) })
 const throwingEls = walk(throwing && dialogEntry.component(throwing))
 const throwingConfirm = throwingEls.filter((el) => el.type === 'button').find((el) => el.props?.children === '确认删除')
@@ -251,6 +266,42 @@ const afterThrow = walk(dialogEntry.component(throwing))
 check('a throwing settle does not leave an error in the dialog',
 	!JSON.stringify(afterThrow.map((el) => el.props?.children)).includes('refresh exploded'))
 check('a throwing settle still clears the request', requestStore.getSnapshot() === null)
+
+// ---------------------------------------------------------------------------
+// The notice: a deleted session the Host still holds cannot lose its row, so the
+// UI must say so instead of closing silently on a row that stays.
+// ---------------------------------------------------------------------------
+
+/** Click 确认删除 in whatever dialog the current props render. */
+async function confirmDialog(props) {
+	const buttons = walk(dialogEntry.component(props)).filter((el) => el.type === 'button')
+	buttons.find((el) => el.props?.children === '确认删除').props.onClick()
+	// The success chain is `run().then(async …)`, so draining takes several
+	// microtask turns: the run promise, then the awaited settle.
+	for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+
+// (a) The row really left: no notice.
+noticeStore.set(null)
+requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true, wasLive: false }) })
+await confirmDialog(dialogProps)
+check('a fully removed row raises no notice', noticeStore.getSnapshot() === null,
+	String(noticeStore.getSnapshot()))
+
+// (b) The Host still holds it: the notice must appear and name the restart.
+noticeStore.set(null)
+requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true, wasLive: true }) })
+await confirmDialog({ ...dialogProps, settle: async () => false })
+check('a host-held row raises the notice', noticeStore.getSnapshot() === 'session-test',
+	String(noticeStore.getSnapshot()))
+const noticeEls = walk(dialogEntry.component({ requestStore, noticeStore, t }))
+const noticeText = JSON.stringify(noticeEls.map((el) => el.props?.children))
+check('the notice explains the row stays and a restart clears it',
+	noticeText.includes('重启') && noticeText.includes('记录已删除'),
+	noticeText.slice(0, 200))
+check('the notice can be dismissed',
+	noticeEls.filter((el) => el.type === 'button').some((el) => el.props?.children === '知道了'))
+noticeStore.set(null)
 
 // ---------------------------------------------------------------------------
 

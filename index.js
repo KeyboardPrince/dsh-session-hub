@@ -241,13 +241,29 @@ async function releaseRegistryReferences(ctx, sessionId) {
 }
 
 /**
- * Check whether a session is currently open in this process.
+ * Check whether a session is still held in this process's memory.
+ *
+ * This is the property that decides whether the sidebar row can leave: the Host
+ * catalog is `persisted ∪ live` (`dsh-session-query/lib/index.js:95-116`), and
+ * the live contribution wins, so an attached session is listed on every pull
+ * even with no files on disk.
+ *
+ * Two stores can hold it and they are not the same set. `ctx.sessions` is the
+ * SessionStore itself and can hold a session that has no Agent (for example one
+ * attached only to serve a follower). `ctx.agents` holds a subset. Checking only
+ * the Agent registry would therefore under-report, and the user would be told
+ * "done" while a row survives. Both are consulted; either one means live.
  *
  * @param ctx - the plugin context.
  * @param sessionId - the session to test.
- * @returns whether a live Agent holds it.
+ * @returns whether this process still holds the session.
  */
 function isLive(ctx, sessionId) {
+	try {
+		if (ctx.get('sessions')?.get?.(sessionId) !== undefined) return true
+	} catch {
+		// No session store in this composition: fall through to the agent check.
+	}
 	try {
 		return ctx.get('agents')?.get?.(sessionId) !== undefined
 	} catch {
@@ -266,25 +282,40 @@ function isLive(ctx, sessionId) {
 /**
  * Announce a deleted session the way the Session Controller does.
  *
- * The Client removes a Session row from its catalog in exactly one place: the
- * `api-session/removed` relay (dsh-api-session-controller client.js:3620 ->
- * `handleSessionRemoved`). The Host emits that event from a single place — a
- * `session/disposed` listener (host index.js:2876) — which fires when the
- * Session Controller itself disposes a session.
+ * This is necessary but NOT sufficient, and the reason is structural.
  *
- * This plugin deletes the log and the cache on the filesystem instead, so that
- * event never fires: the Client is never told, keeps the row in its catalog,
- * and `projectList()` re-publishes it on every refresh because a resident
- * reference still re-injects it from `previousById`. The row then survives until
- * the process restarts, which is the reported symptom.
+ * The Client removes a Session row from its catalog through the
+ * `api-session/removed` relay (`dsh-api-session-controller` client.js:3618 ->
+ * `handleSessionRemoved` -> a `remove` mutation, which `projectList()` then
+ * projects out). So emitting the event is the right way to tell the browser, and
+ * it is idempotent.
  *
- * `api-session/removed` is a declared, public, emit-mode Host event
- * ("A Session left the live Host registry."), so emitting it here is the
- * supported way to tell the browser, and it is idempotent: the relay only
- * records a removal and flags a resident instance.
+ * But the Host re-adds the row on the very next pull whenever the session is
+ * still LIVE in the Host's `SessionStore`. The Host's catalog is a union of two
+ * sources (`dsh-session-query/lib/index.js:95-116`,
+ * `SessionCorpus.listSessions()`):
+ *
+ *     for (const header of persisted) records.set(header.id, {...})   // disk
+ *     for (const session of this._ctx.sessions.list())                 // live memory
+ *       records.set(session.id, { header, live: true, ... })          // wins by id
+ *
+ * The live loop runs second and overwrites by id, so an attached session is
+ * listed on every pull no matter what is on disk. Deleting the log and the cache
+ * cannot change that; only a process restart (which starts with an empty store)
+ * can. That is why this row survived until the user restarted DSH.
+ *
+ * A session leaves the store in exactly one place: the disposer returned by
+ * `SessionStore.enter()` (`dsh-session/lib/index.js:1767 detachEntered`, which
+ * deletes the entry and emits `session/disposed`). That disposer belongs to the
+ * fiber that created the session, and the public `ctx.sessions` surface has no
+ * method to evict an existing session, so this plugin cannot reach it. The
+ * client is told about the removal anyway and told whether the session was
+ * still live, so the UI can say plainly that the row will leave on restart
+ * rather than pretending it has gone.
  *
  * @param ctx - the plugin context.
  * @param sessionId - the deleted session.
+ * @returns whether the relay was emitted.
  */
 function announceRemoval(ctx, sessionId) {
 	try {
@@ -306,6 +337,13 @@ async function purgeSession(ctx, sessionId) {
 		throw error
 	}
 
+	// Read liveness BEFORE removing anything. A session still attached to the
+	// Host's SessionStore keeps being listed by the Host's catalog (which unions
+	// live memory over the disk listing), so its sidebar row cannot disappear in
+	// this process even though its files are gone. The client needs this to tell
+	// the user the truth instead of leaving a row that will not go away.
+	const wasLive = isLive(ctx, sessionId)
+
 	const dirs = await findSessionDirs(sessionId)
 	const cachePath = projectionCachePath(sessionId)
 	const cacheExisted = await exists(cachePath)
@@ -320,7 +358,7 @@ async function purgeSession(ctx, sessionId) {
 		// dangling so the ghost cannot come back, and report success.
 		const released = await releaseRegistryReferences(ctx, sessionId)
 		const announced = announceRemoval(ctx, sessionId)
-		return { sessionId, removedDirs: 0, removedCache: false, released, announced, alreadyGone: true }
+		return { sessionId, removedDirs: 0, removedCache: false, released, announced, wasLive, alreadyGone: true }
 	}
 
 	// A missing session id is only valid when nothing at all is left; a
@@ -332,7 +370,7 @@ async function purgeSession(ctx, sessionId) {
 	const released = await releaseRegistryReferences(ctx, sessionId)
 	const announced = announceRemoval(ctx, sessionId)
 
-	return { sessionId, removedDirs, removedCache, released, announced, alreadyGone: false, wasLive: isLive(ctx, sessionId) }
+	return { sessionId, removedDirs, removedCache, released, announced, wasLive, alreadyGone: false }
 }
 
 /**
