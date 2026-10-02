@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Purge session (dsh-purge)",
+    "description": "Adds Delete session / Delete archive at the bottom of a session row's \"...\" menu, permanently removing that conversation after a second confirmation."
+  }
+}

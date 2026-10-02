@@ -1,7 +1,7 @@
 # 研究：客户端插件如何调用宿主端的自定义操作
 
 Type: research
-Status: open
+Status: resolved
 
 ## Question
 
