@@ -36,22 +36,34 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 ## 删除后界面如何收尾
 
 删除发生在宿主文件系统上，客户端不会收到任何通知，所以侧边栏会继续显示那一行，直到它下一次
-拉取会话目录。收尾逻辑（`settleAfterDelete`）踩过两个坑，都已修好并被测试锁住：
+拉取会话目录。这里有三个坑，都已修好并被测试锁住：
 
 1. **绝不能调用 `uiWorkspace.startSession()` 来「离开」被删的会话。** 它的官方契约是
    *"Start a New Session flow and navigate to its Session"* —— 它就是 Ctrl+N 的「新会话」动作，
    实现链路是 `startSession → openWorkspace → connectWorkspace → reuseOrCreateBlank →
    sessions.create()`。用它收尾会让「删掉一行」变成「凭空多出一个空白会话」。
-   现在的做法是跳到**另一个已存在的会话**（优先同一工作目录，且从不选已归档的——harness 拒绝
-   打开归档会话）；目录里没有别的行时就什么都不做。
-2. **`sessions.refresh()` 是单飞的**（`refreshList()` 里 `if (this.listInflight !== null) return
-   this.listInflight`）。删除落地时若已有一个拉取在飞，那个拉取会带着**已删除的行**返回，而且不会
-   再发新的拉取。所以收尾会重新检查目录并重复拉取，直到该行真的消失。
+   现在的做法是跳到**另一个已存在的会话**（优先同一工作目录，且从不选已归档的），目录里没有别的
+   行时可以用已存在的空白会话兜底；绝不会新建。
+2. **必须主动通知浏览器会话已被删除。** 客户端删除一行只有一条路径：`api-session/removed`
+   转发（session-controller client.js:3620 → `handleSessionRemoved`）。而宿主只在
+   `session/disposed` 时发这个事件（index.js:2876）——那是会话控制器自己销毁会话才会触发的。
+   本插件直接在文件系统上删除日志，**永远不会触发那个事件**，客户端因此完全不知情。
+   这正是「删除后不会立马消失，必须重启才能不看见会话」的根因：刷新只是重新拉取列表，
+   而 `projectList()` 会为每个**常驻引用**把行重新注入（client.js:3543，引用 `previousById`），
+   所以只要那个引用还在，刷新多少次都会把行加回来。宿主现在在删除后主动
+   `ctx.emit('api-session/removed', sessionId)`，与控制器自身的做法一致。
+3. **必须解除工作区成员资格。** `workspaceRegistry` 的 `sessionIds` getter 会按 header 索引过滤，
+   但那个索引 `sessionPaths` 是**启动时**从 `listStoredHeaders()` 建的，运行期只增不减；
+   `reportFilteredCandidates()` 对这种残留 id 只打一条警告、**从不修剪**。所以启动后才被删除的
+   会话会永远留在成员列表里，只有重启才清掉。宿主现在会调用 `detachSession`。
 
 此外，**归档行是从注册表的归档集合渲染的，而不是只从会话目录**。所以删除归档会话时必须同时释放
-那份归档成员资格，否则该行会以「文件已删、行还在」的幽灵形态留下（本机上就抓到过一个这样的残留：
-`session-7ace66f5…` 已在 `archivedSessionIds` 里，但目录与缓存都不存在）。宿主侧已在同一次删除里
-释放，客户端侧再调一次 `uiWorkspace.unarchiveSession()` 把界面那份状态拉齐。
+那份归档成员资格，否则该行会以「文件已删、行还在」的幽灵形态留下。宿主侧已在同一次删除里释放
+（`unarchiveSession` + `detachSession`），客户端侧再调一次 `uiWorkspace.unarchiveSession()` 把
+界面那份状态拉齐。
+
+`tests/catalog-refresh-check.mjs` 里有两个 **CONTROL** 用例，专门锁定上面第 2 点描述的机制：
+不经过移除通知时，反复刷新也留得住那一行，而清空引用（等价于重启）才会让它消失。
 
 ## 安全设计
 
@@ -73,7 +85,7 @@ index.js            宿主半：删除引擎 + /api 路由
 client.js           客户端半：菜单行 + 确认弹窗（plain JS，无构建步骤）
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
-test/               六个离线自测 + 一个对真实 home 的 e2e
+test/               七个离线自测 + 一个对真实 home 的 e2e
 .scratch/           wayfinder 地图与决策工单
 ```
 
@@ -84,18 +96,27 @@ Harness 客户端包——菜单行与弹窗的标记与 CSS 是从官方 primit
 ## 测试
 
 ```powershell
-node test/guard-check.mjs            # 自测护栏本身，9 项
-node test/host-selftest.mjs          # 假 DSH_HOME，17 项
-node test/client-selftest.mjs        # 桩 React 驱动，36 项
-node test/path-resolution-check.mjs  # 对真实磁盘验证路径推导，10 项
-node test/e2e-real-home.mjs          # 对真实 home 跑真代码，16 项
-node test/service-contract-check.mjs # 对已装包校验用到的服务契约，15 项
-node test/settle-check.mjs           # 删除后收尾逻辑的回归测试，14 项
+node test/guard-check.mjs              # 自测护栏本身，9 项
+node test/host-selftest.mjs            # 假 DSH_HOME，21 项
+node test/client-selftest.mjs          # 桩 React 驱动，36 项
+node test/path-resolution-check.mjs    # 对真实磁盘验证路径推导，10 项
+node test/e2e-real-home.mjs            # 对真实 home 跑真代码，16 项
+node test/service-contract-check.mjs   # 对已装包校验用到的服务契约，18 项
+node test/settle-check.mjs             # 删除后收尾逻辑的回归测试，14 项
+node test/catalog-refresh-check.mjs    # 「必须重启才消失」的机制与修复，9 项
 ```
 
-共 **117 项**。`settle-check.mjs` 与 `service-contract-check.mjs` 都做过**变红验证**：把旧实现
-（调用 `startSession` 的版本）放回去，前者从 14/14 掉到 4/14、后者从 15/15 掉到 13/15，证明它们
-真的抓得住这个 bug，而不是碰巧通过。
+共 **133 项**。三个契约/回归套件都做过**变红验证**——把旧实现放回去，确认它们真的抓得住这个
+bug，而不是碰巧通过：
+
+| 套件 | 现在 | 退回旧实现 |
+|---|---|---|
+| `settle-check.mjs` | 14/14 | 4/14 |
+| `service-contract-check.mjs` | 18/18 | 16/18 |
+| `catalog-refresh-check.mjs` | 9/9 | 6/9 |
+
+`catalog-refresh-check.mjs` 里的两个 **CONTROL** 用例在两边都通过：它们锁定的是机制本身
+（没有移除通知时刷新救不回那一行，重启才行），而不是修复。
 
 `e2e-real-home.mjs` 会**在真实 harness home 里**创建一个专门发明的会话 id（不可能与真实会话冲突），
 删除它，并断言其余全部真实会话目录、缓存文件与 `workspace.json` **逐字节不变**。

@@ -609,14 +609,14 @@ window.__ModuleLoader__.load({
 		 * A Session in the same working directory wins, so the view stays in
 		 * the Workspace the user was working in; a non-blank Session is
 		 * preferred over an untouched one. Archived Sessions are skipped,
-		 * because the harness refuses to open one. Nothing is created: when the
-		 * catalog holds no other row this returns undefined and the view is
-		 * left alone.
+		 * because the harness refuses to open one. Nothing is ever created: a
+		 * blank row already in the catalog is a real, existing Session and is
+		 * used as a last resort so the view has somewhere to land.
 		 *
 		 * @param ctx - the Client plugin context, for the archive set.
 		 * @param sessions - the Client sessions service, when present.
 		 * @param sessionId - the Session being destroyed.
-		 * @returns an id to open, or undefined when there is no other row.
+		 * @returns an id to open, or undefined when the catalog is empty.
 		 */
 		function replacementFor(ctx, sessions, sessionId) {
 			const snapshot = sessions?.list?.getSnapshot?.()
@@ -628,6 +628,7 @@ window.__ModuleLoader__.load({
 			const cwd = byId[sessionId]?.cwd
 			return others.find((id) => byId[id].blank !== true && cwd !== undefined && byId[id].cwd === cwd)
 				?? others.find((id) => byId[id].blank !== true)
+				?? others.find((id) => byId[id].blank === true)
 				?? others[0]
 		}
 
@@ -656,6 +657,20 @@ window.__ModuleLoader__.load({
 		 *    files are already gone. The Host does this in the same operation;
 		 *    the Client's own archive set is refreshed here so the row leaves
 		 *    the archived section without waiting for a reconnect.
+		 * 4. The deleted Session may still hold a live Client *reference*
+		 *    (`retainedBy.mainView`): it is the one on screen. The catalog is
+		 *    rebuilt from the Host list plus every resident reference
+		 *    (Session-Controller `projectList()` re-injects a row for each
+		 *    `this.scopes` entry, rebuilding it from the previous snapshot), and
+		 *    the sidebar does not filter on the `removed` flag — so an
+		 *    orphaned reference re-adds the row on every publish and no amount
+		 *    of refreshing removes it. Only releasing the reference clears it,
+		 *    which is why a restart used to be the only cure: the new process
+		 *    simply holds no reference. Navigating to another Session releases
+		 *    it (`replaceMain` releases the previous reference); when there is
+		 *    nothing to navigate to, the removal is announced to the Controller
+		 *    instead, which is the same path the harness uses for a Session that
+		 *    disappears on its own.
 		 *
 		 * Every service is optional and read through `ctx.get`, so a
 		 * composition without them still deletes; it just refreshes later.
@@ -666,25 +681,34 @@ window.__ModuleLoader__.load({
 		async function settleAfterDelete(ctx, sessionId) {
 			try {
 				const sessions = ctx.get('sessions')
+				const uiWorkspace = ctx.get('uiWorkspace')
 				const row = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
 				if ((row?.retainedBy?.mainView ?? 0) > 0) {
 					const replacement = replacementFor(ctx, sessions, sessionId)
-					if (replacement !== undefined) {
-						// Navigation is best-effort: an unknown or already-gone
-						// replacement must not stop the row from being removed.
-						try {
-							ctx.get('uiWorkspace')?.openSession?.(replacement)
-						} catch (reason) {
-							console.warn('dsh-purge: could not leave the deleted session', reason)
-						}
+					// Best-effort: an unknown or already-gone target must not stop
+					// the row from being removed by the steps below.
+					try {
+						if (replacement !== undefined) uiWorkspace?.openSession?.(replacement)
+					} catch (reason) {
+						console.warn('dsh-purge: could not leave the deleted session', reason)
 					}
+				}
+
+				// Tell the Session Controller the Session is gone. This is the
+				// harness's own removal path (`handleSessionRemoved`): it records
+				// a `remove` mutation, so the id leaves `summaries` on the next
+				// publish and cannot be re-injected as a resident reference.
+				try {
+					sessions?.handleSessionRemoved?.(sessionId)
+				} catch {
+					// A composition without the Controller refreshes later instead.
 				}
 
 				// Release the archive membership this row was listed from. The
 				// Host already dropped it; this only re-reads that state, and an
 				// id that is not archived resolves without writing.
 				try {
-					await ctx.get('uiWorkspace')?.unarchiveSession?.(sessionId)
+					await uiWorkspace?.unarchiveSession?.(sessionId)
 				} catch {
 					// Not archived, or no such service: the catalog pull below
 					// is still the row's removal path.

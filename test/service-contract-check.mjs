@@ -38,15 +38,20 @@ const client = readFileSync('C:/Users/Administrator/Desktop/plugin/dsh-purge/cli
 check('`startSession` is the New Session flow (creates a Session)',
 	/startSession\(workspaceId\)\s*\{[\s\S]{0,600}?this\.openWorkspace\(target\)/.test(wsSrc)
 	&& /reuseOrCreateBlank\(workspace\)\s*\{[\s\S]{0,600}?this\.sessions\.create\(/.test(wsSrc))
+/** Strip comments so prose about an API is not mistaken for a call to it. */
+function code(only) {
+	return only.replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/^[ \t]*\/\/.*$/gm, ' ')
+}
+
 check('the plugin never calls startSession',
-	// Match a real call: `get('uiWorkspace')` followed by `.startSession(`.
-	// The identifier alone appears in the comment explaining why it is banned.
-	!/get\(['"]uiWorkspace['"]\)[\s\S]{0,80}?\.startSession\s*[?(]/.test(client))
+	// Match a real call, in code only: the identifier appears in the comment
+	// explaining why it is banned, which must not fail this check.
+	!/uiWorkspace\s*\??\.\s*startSession\s*[?(]/.test(code(client)))
 
 // 3c. `openSession(target)` is the non-creating navigation the plugin uses.
 check('`openSession` is the non-creating navigation action',
 	/openSession\(target\)\s*\{\s*this\.replaceMain\(/.test(wsSrc)
-	&& /ctx\.get\('uiWorkspace'\)\?\.openSession\?\.\(/.test(client))
+	&& /uiWorkspace[\s\S]{0,40}?\.openSession\?\.\(/.test(client))
 
 // 3d. The archive set the plugin filters replacements by lives on `workspaces`,
 //     not on the sessions catalog.
@@ -62,7 +67,18 @@ check('sessions.refresh() is single-flight (settle must re-pull)',
 // 3f. Deleting an archived row must release the archive membership, or the row
 //     survives as a ghost whose files are already gone.
 check('the plugin releases the archive membership on delete',
-	/ctx\.get\('uiWorkspace'\)\?\.unarchiveSession\?\.\(sessionId\)/.test(client))
+	/uiWorkspace[\s\S]{0,40}?\.unarchiveSession\?\.\(sessionId\)/.test(client))
+
+// 3g. The Client drops a row in exactly one place: the `api-session/removed`
+//     relay. The Host emits it only from a `session/disposed` listener, which an
+//     out-of-band filesystem delete never trips — so the plugin must emit it
+//     itself, or the row survives until a restart.
+check('the Host relays api-session/removed after deleting',
+	/ctx\.emit\('api-session\/removed', sessionId\)/.test(hosted))
+check('the settle asks the Session Controller to drop the row',
+	/sessions\?\.handleSessionRemoved\?\.\(sessionId\)/.test(client))
+check('the shipped relay is the only removal path the client has',
+	/ctx\.remote\.\$on\("api-session\/removed",[\s\S]{0,120}?handleSessionRemoved/.test(sessionCtrlSrc))
 
 // 4. The host route contract the client posts to.
 const routePath = /const DELETE_ROUTE = '([^']+)'/.exec(hosted)[1]

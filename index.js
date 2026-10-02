@@ -184,22 +184,31 @@ async function sessionActivity(ctx, sessionId) {
 }
 
 /**
- * Release a deleted session's archive and pin records.
+ * Release every registry reference a deleted session still holds.
  *
  * These go through the registry's public methods rather than editing
  * `workspace.json`: the registry owns an in-memory cache and a serialized
  * write chain, so a direct file write would be overwritten by its next
  * mutation and would bypass its pending-mutation bookkeeping. Dropping an id
- * from either set cannot introduce an unknown referent, so both are safe on a
- * session that is already gone.
+ * from any of these sets cannot introduce an unknown referent, so all of them
+ * are safe on a session that is already gone.
  *
- * Session *membership* needs no equivalent call: the registry validates
- * `sessionIds` against persisted headers and filters on read, pruning durably
- * at its next mutation, so a deleted session drops out on its own.
+ * Workspace *membership* must be detached explicitly. An earlier version of
+ * this file assumed otherwise, on the strength of the registry's own filter
+ * ("Every entity's `sessionIds` getter is already filtered by the
+ * startup/live canonical-cwd header index"). That filter is real but it is
+ * not self-healing: `sessionPath(id)` reads `this.sessionPaths`, an index
+ * built from `listStoredHeaders()` at startup and only extended for sessions
+ * that are attached while running. A session deleted after startup keeps its
+ * stale entry, so it stays a member forever, and the sidebar keeps rendering a
+ * row for a conversation that no longer exists. `reportFilteredCandidates()`
+ * only logs a warning for such ids; it does not prune them. Only a restart
+ * rebuilds the index and makes the ghost vanish — which is exactly the
+ * reported symptom.
  *
  * @param ctx - the plugin context.
  * @param sessionId - the deleted session.
- * @returns the names of the methods that succeeded.
+ * @returns the names of the steps that succeeded.
  */
 async function releaseRegistryReferences(ctx, sessionId) {
 	const registry = ctx.get('workspaceRegistry')
@@ -212,6 +221,20 @@ async function releaseRegistryReferences(ctx, sessionId) {
 			released.push(method)
 		} catch {
 			// Not archived / not pinned / unknown: nothing to release.
+		}
+	}
+
+	// Detach from every Workspace that still lists the session. `list()`
+	// returns entities whose `sessionIds` getter already applies the header
+	// filter, so a session whose log is gone may or may not appear; detach
+	// unconditionally rather than relying on that.
+	for (const workspace of registry.list?.() ?? []) {
+		if (typeof workspace.detachSession !== 'function') continue
+		try {
+			await workspace.detachSession(sessionId)
+			released.push('detachSession')
+		} catch {
+			// Not a member, or the write chain refused: nothing to detach.
 		}
 	}
 	return released
@@ -240,6 +263,40 @@ function isLive(ctx, sessionId) {
  * @returns a result describing what was removed.
  * @throws when the session is running, or when nothing could be found.
  */
+/**
+ * Announce a deleted session the way the Session Controller does.
+ *
+ * The Client removes a Session row from its catalog in exactly one place: the
+ * `api-session/removed` relay (dsh-api-session-controller client.js:3620 ->
+ * `handleSessionRemoved`). The Host emits that event from a single place — a
+ * `session/disposed` listener (host index.js:2876) — which fires when the
+ * Session Controller itself disposes a session.
+ *
+ * This plugin deletes the log and the cache on the filesystem instead, so that
+ * event never fires: the Client is never told, keeps the row in its catalog,
+ * and `projectList()` re-publishes it on every refresh because a resident
+ * reference still re-injects it from `previousById`. The row then survives until
+ * the process restarts, which is the reported symptom.
+ *
+ * `api-session/removed` is a declared, public, emit-mode Host event
+ * ("A Session left the live Host registry."), so emitting it here is the
+ * supported way to tell the browser, and it is idempotent: the relay only
+ * records a removal and flags a resident instance.
+ *
+ * @param ctx - the plugin context.
+ * @param sessionId - the deleted session.
+ */
+function announceRemoval(ctx, sessionId) {
+	try {
+		ctx.emit('api-session/removed', sessionId)
+		return true
+	} catch {
+		// An older harness without the event still gets the filesystem delete;
+		// its sidebar just needs a reconnect to catch up.
+		return false
+	}
+}
+
 async function purgeSession(ctx, sessionId) {
 	const activity = await sessionActivity(ctx, sessionId)
 	if (activity.length > 0) {
@@ -262,7 +319,8 @@ async function purgeSession(ctx, sessionId) {
 		// idempotent delete: release whatever registry references are still
 		// dangling so the ghost cannot come back, and report success.
 		const released = await releaseRegistryReferences(ctx, sessionId)
-		return { sessionId, removedDirs: 0, removedCache: false, released, alreadyGone: true }
+		const announced = announceRemoval(ctx, sessionId)
+		return { sessionId, removedDirs: 0, removedCache: false, released, announced, alreadyGone: true }
 	}
 
 	// A missing session id is only valid when nothing at all is left; a
@@ -272,8 +330,9 @@ async function purgeSession(ctx, sessionId) {
 	for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++
 	const removedCache = await removeIfPresent(cachePath)
 	const released = await releaseRegistryReferences(ctx, sessionId)
+	const announced = announceRemoval(ctx, sessionId)
 
-	return { sessionId, removedDirs, removedCache, released, alreadyGone: false, wasLive: isLive(ctx, sessionId) }
+	return { sessionId, removedDirs, removedCache, released, announced, alreadyGone: false, wasLive: isLive(ctx, sessionId) }
 }
 
 /**

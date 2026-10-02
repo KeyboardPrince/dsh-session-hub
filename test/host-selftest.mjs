@@ -41,17 +41,25 @@ const { apply } = await import('../index.js')
 let route
 /** Calls recorded on the fake registry. */
 const registryCalls = []
+/** Events emitted by the plugin, as `[event, ...args]`. */
+const emitted = []
 /** Canned activity answer. */
 let activity = []
 
 const ctx = {
 	effect: (fn) => { fn(); return () => {} },
 	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
+	emit: (event, ...args) => { emitted.push([event, ...args]) },
 	get: (name) => {
 		if (name === 'workspaceRegistry') {
 			return {
 				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
 				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
+				// `list()` returns Workspace entities, each able to detach a member.
+				list: () => [
+					{ detachSession: async (id) => { registryCalls.push(['detach', id]) } },
+					{ detachSession: async (id) => { registryCalls.push(['detach', id]) } },
+				],
 			}
 		}
 		if (name === 'agents') return { get: () => undefined }
@@ -130,6 +138,24 @@ check('still cleans the cache when the log is already gone', res.status === 200 
 
 // 8. Unrelated paths survive.
 check('an unrelated file in the home still exists', existsSync(join(HOME, 'storages', 'workspace.json')))
+
+// 9. The Host must tell the browser the session is gone. The Client drops a
+//    row in exactly one place — the `api-session/removed` relay — and the Host
+//    emits that only from a `session/disposed` listener, which an out-of-band
+//    filesystem delete never trips. Without this the row survives until restart.
+const removedEvents = emitted.filter(([event]) => event === 'api-session/removed').map(([, id]) => id)
+check('relays api-session/removed so the browser drops the row',
+	removedEvents.includes(S1) && removedEvents.includes(S2),
+	`announced=${JSON.stringify(removedEvents)}`)
+check('the removal carries the deleted session id', removedEvents.every((id) => typeof id === 'string' && id.length > 0),
+	JSON.stringify(removedEvents))
+check('the response reports that the removal was announced',
+	ok1.announced === true && gone.announced === true, `${ok1.announced} / ${gone.announced}`)
+
+// 10. Workspace membership is detached, so the ghost cannot come back.
+check('detaches the session from every workspace that listed it',
+	registryCalls.filter(([m, id]) => m === 'detach' && id === S1).length === 2,
+	JSON.stringify(registryCalls.filter(([m]) => m === 'detach')))
 
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)
