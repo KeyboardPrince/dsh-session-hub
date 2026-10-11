@@ -726,7 +726,7 @@ window.__ModuleLoader__.load({
 		 * @param sessionId - the session that was deleted.
 		 * @returns whether the row is gone from the Client catalog.
 		 */
-		async function settleAfterDelete(ctx, sessionId) {
+		async function settleAfterDelete(ctx, sessionId, result) {
 			try {
 				const sessions = ctx.get('sessions')
 				const uiWorkspace = ctx.get('uiWorkspace')
@@ -752,28 +752,70 @@ window.__ModuleLoader__.load({
 					// A composition without the Controller refreshes later instead.
 				}
 
-				// Release the archive membership this row was listed from. The
-				// Host already dropped it; this only re-reads that state, and an
-				// id that is not archived resolves without writing.
-				try {
-					await uiWorkspace?.unarchiveSession?.(sessionId)
-				} catch {
-					// Not archived, or no such service: the catalog pull below
-					// is still the row's removal path.
+				// Re-assert the archive membership locally. The Host archived this
+				// session before destroying it, and that membership is what hides
+				// the row (`sessionVisible` in dsh-client-ui-workspace
+				// client.js:361: `case "default": return !archived.has(session.id)`).
+				// The Workspace `follow` stream would deliver the same set a moment
+				// later, but installing it here makes the row leave on this tick
+				// rather than whenever the frame lands.
+				//
+				// Safe after the delete: `workspaceRegistry.archiveSession` returns
+				// early when the id is already archived (`dsh-workspace/lib/index.js:526`)
+				// BEFORE its `sessionKnown` check on the next line, so the call is
+				// idempotent and cannot fail merely because the log is now gone.
+				// It also calls `clearMain()` when this was the session on screen,
+				// which covers the case where no replacement could be found.
+				if (result?.archived !== false) {
+					try {
+						await uiWorkspace?.archiveSession?.(sessionId)
+					} catch {
+						// Not archived and no longer findable, or no such service:
+						// the visibility check below still reports the truth.
+					}
 				}
 
-				// Drop the row, then re-pull while a stale in-flight list keeps it.
+				// Re-pull so the catalog reflects the deletion, then judge success by
+				// VISIBILITY rather than by catalog membership. A live Host session
+				// is re-listed on every pull (`SessionCorpus.listSessions()` unions
+				// live memory over disk), so its row can remain in the catalog while
+				// being invisible — which is the outcome that actually matters.
 				for (let attempt = 0; attempt < 4; attempt++) {
 					await sessions?.refresh?.()
-					if (sessions?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined) return true
+					if (rowIsHidden(ctx, sessionId)) return true
 				}
-				return false
+				return rowIsHidden(ctx, sessionId)
 			} catch (reason) {
 				// Settling is cosmetic: the deletion already happened, so a
 				// failure here must not be reported as a failed deletion.
 				console.warn('dsh-purge: post-delete refresh failed', reason)
 				return false
 			}
+		}
+
+		/**
+		 * Whether a session's row is no longer shown in the sidebar.
+		 *
+		 * Two independent reasons make a row invisible, and either is success:
+		 *
+		 * 1. The id is gone from the catalog entirely (a cold session: the Host
+		 *    stopped listing it once its files went).
+		 * 2. The id is in the registry's archive set, which the sidebar's own
+		 *    visibility filter drops in the default view — this is the case a
+		 *    still-live Host session lands in.
+		 *
+		 * Checking only (1) would report failure for every live session even
+		 * though the user cannot see it, which is what made the previous version
+		 * raise a "restart to clear it" notice it did not need.
+		 *
+		 * @param ctx - the Client plugin context.
+		 * @param sessionId - the session that was deleted.
+		 * @returns whether the row is hidden.
+		 */
+		function rowIsHidden(ctx, sessionId) {
+			const archived = ctx.get('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds
+			if (Array.isArray(archived) && archived.includes(sessionId)) return true
+			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 
 		return {

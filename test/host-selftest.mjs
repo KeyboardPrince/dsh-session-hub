@@ -18,11 +18,15 @@ const CWD = 'C:\\Users\\Test\\project'
 const PROJECT_DIR = '--C-Users-Test-project--'
 const S1 = 'session-11111111-1111-1111-1111-111111111111'
 const S2 = 'session-22222222-2222-2222-2222-222222222222'
+/** A subagent-origin child, as better-sidebar creates for each Side Chat thread. */
+const S3 = 'session-33333333-3333-3333-3333-333333333333'
 
 await mkdir(join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
 await writeFile(join(HOME, 'sessions', PROJECT_DIR, S1, 'session.v4.jsonl.zstd'), 'log-one')
 await mkdir(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true })
 await writeFile(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd'), 'log-two')
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S3), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd'), 'log-side')
 await mkdir(join(HOME, 'storages', 'session_projcache', 'sessions'), { recursive: true })
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`), '{"version":7}')
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S2}.json`), '{"version":7}')
@@ -53,6 +57,13 @@ const ctx = {
 	get: (name) => {
 		if (name === 'workspaceRegistry') {
 			return {
+				archivedSessionIds: [],
+				// Mirrors the real registry: refuses an id it cannot resolve, and
+				// resolves early when already archived (dsh-workspace/lib/index.js:526).
+				archiveSession: async (id) => {
+					registryCalls.push(['archive', id])
+					if (known.has(id)) archived.add(id)
+				},
 				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
 				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
 				// `list()` returns Workspace entities, each able to detach a member.
@@ -63,10 +74,29 @@ const ctx = {
 			}
 		}
 		if (name === 'agents') return { get: () => undefined }
+		if (name === 'sessionPersistence') {
+			// Mirrors the shipped shape: snapshots of `{ header, revision, sizeBytes }`.
+			// S3 is a subagent child (a Side Chat thread); S1/S2 are ordinary.
+			return {
+				list: async () => [
+					{ header: { id: S1, cwd: CWD }, revision: 'r1', sizeBytes: 7 },
+					{ header: { id: S2, cwd: CWD }, revision: 'r2', sizeBytes: 7 },
+					{
+						header: { id: S3, cwd: CWD, origin: 'subagent', parentSession: S1, delegationDepth: 1 },
+						revision: 'r3',
+						sizeBytes: 8,
+					},
+				],
+			}
+		}
 		return undefined
 	},
 	waterfall: async (_event, _payload, fallback) => (activity.length > 0 ? activity : fallback()),
 }
+
+/** Sessions the fake registry can resolve, and the ones it has archived. */
+const known = new Set()
+const archived = new Set()
 
 apply(ctx)
 
@@ -103,13 +133,37 @@ check('refuses a running session', res.status === 409 && runningBody.code === 's
 check('running refusal left the log intact', existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
 activity = []
 
-// 4. Delete S1 for real.
+// 3b. Refuse a subagent-origin session. The sidebar hides those rows, so the
+//     plugin's menu is unreachable on them — but the route is not, and deleting
+//     one orphans the better-sidebar Side Chat tab that resolves it by id.
+res = await post({ sessionId: S3 })
+const subBody = await res.json()
+check('REGRESSION: refuses a subagent session', res.status === 409 && subBody.code === 'subagent-session',
+	`status ${res.status} ${JSON.stringify(subBody)}`)
+check('the subagent refusal names the parent session', subBody.parentSession === S1, String(subBody.parentSession))
+check('the subagent refusal left the log intact',
+	existsSync(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd')))
+
+// 3c. An ordinary session whose header cannot be read must still delete: the
+//     guard only refuses on a POSITIVE subagent match, so a storage fault never
+//     blocks a legitimate deletion.
+res = await post({ sessionId: 'session-44444444-4444-4444-4444-444444444444' })
+check('an unknown id is not mistaken for a subagent',
+	res.status === 404 || (await res.json()).code !== 'subagent-session',
+	`status ${res.status}`)
+
+// 4. Delete S1 for real. The registry must be able to resolve it so the archive
+//    step (which hides the row) can succeed.
+known.add(S1)
 res = await post({ sessionId: S1 })
 const ok1 = await res.json()
 check('deletes a session', res.status === 200 && ok1.ok === true, JSON.stringify(ok1))
 check('removed the session directory', !existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
 check('removed the projection cache', !existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`)))
-check('released the archive record', registryCalls.some(([m, id]) => m === 'unarchive' && id === S1))
+check('REGRESSION: archived the session so its row is hidden',
+	registryCalls.some(([m, id]) => m === 'archive' && id === S1) && archived.has(S1), JSON.stringify(registryCalls))
+check('REGRESSION: never unarchived it (that would put the row back)',
+	!registryCalls.some(([m]) => m === 'unarchive'), JSON.stringify(registryCalls))
 
 // 5. A sibling session survives untouched.
 check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd')))
@@ -127,7 +181,9 @@ check('a second click on an already-deleted session succeeds', res.status === 20
 check('the idempotent delete reports nothing left to remove',
 	gone.removedDirs === 0 && gone.removedCache === false && gone.alreadyGone === true, JSON.stringify(gone))
 check('the idempotent delete still releases dangling registry references',
-	registryCalls.some(([m, id]) => m === 'unarchive' && id === S1), JSON.stringify(registryCalls))
+	registryCalls.some(([m, id]) => m === 'unpin' && id === S1), JSON.stringify(registryCalls))
+check('the idempotent delete never releases the archive membership',
+	!registryCalls.some(([m]) => m === 'unarchive'), JSON.stringify(registryCalls))
 
 // 7. Idempotent second delete of S2 after manual directory loss.
 await rm(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true, force: true })

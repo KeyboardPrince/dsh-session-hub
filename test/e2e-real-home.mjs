@@ -88,6 +88,9 @@ const ctx = {
 			// Stubbed so no user state is written; the file path logic under test
 			// is the session directory and the projection cache.
 			return {
+				// Mirrors the real registry: an id it cannot resolve is refused, so
+				// this stub models a session that IS resolvable.
+				archiveSession: async (id) => { registryCalls.push(['archive', id]) },
 				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
 				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
 			}
@@ -112,7 +115,12 @@ const payload = await response.json()
 check('purge returned success', response.status === 200 && payload.ok === true, JSON.stringify(payload))
 check('reported removing exactly one directory', payload.removedDirs === 1, `removedDirs=${payload.removedDirs}`)
 check('reported removing the cache file', payload.removedCache === true)
-check('released archive + pin records', registryCalls.length === 2, JSON.stringify(registryCalls))
+check('reported archiving the session (which hides its row)', payload.archived === true, JSON.stringify(payload))
+check('archived it and released the pin, and NEVER unarchived',
+	registryCalls.some(([m]) => m === 'archive')
+	&& registryCalls.some(([m]) => m === 'unpin')
+	&& !registryCalls.some(([m]) => m === 'unarchive'),
+	JSON.stringify(registryCalls))
 
 // --- The target is gone -----------------------------------------------------
 check('throwaway session directory deleted', !existsSync(TARGET_DIR))

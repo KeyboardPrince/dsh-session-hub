@@ -184,6 +184,50 @@ async function sessionActivity(ctx, sessionId) {
 }
 
 /**
+ * Hide a session from the sidebar BEFORE its files are destroyed.
+ *
+ * This is the step that makes the row disappear immediately, and it has to run
+ * first. The sidebar's own visibility rule is an archive filter
+ * (`dsh-client-ui-workspace` client.js:357-367):
+ *
+ *     function sessionVisible(session, current, archived, archivedFilter) {
+ *       if (session.origin === "subagent") return false
+ *       if (session.blank && session.id !== current) return false
+ *       switch (archivedFilter) {
+ *         case "default": return !archived.has(session.id)   // archived => hidden
+ *         ...
+ *
+ * An archived id is not rendered in the default view, so adding the session to
+ * the registry's archive set removes its row at once — even while the Host still
+ * holds the session in memory. That is what makes this work without a restart,
+ * and it is why the archive membership must be KEPT, not released.
+ *
+ * Ordering is forced by the registry itself: `archiveSession` refuses an id that
+ * is neither live nor in a persistence listing
+ * (`dsh-workspace/lib/index.js:527`, `sessionKnown`), so it has to be called
+ * while the log still exists — i.e. before the delete, never after. Archiving
+ * also drops the session's pin in the same durable write (line 536), so pinning
+ * and archival stay mutually exclusive.
+ *
+ * @param ctx - the plugin context.
+ * @param sessionId - the session to hide.
+ * @returns whether the session is now in the archive set.
+ */
+async function archiveForRemoval(ctx, sessionId) {
+	const registry = ctx.get('workspaceRegistry')
+	if (registry === undefined || registry === null) return false
+	if (typeof registry.archiveSession !== 'function') return false
+	try {
+		await registry.archiveSession(sessionId)
+		return true
+	} catch {
+		// Unknown to the registry, or the write chain refused. The filesystem
+		// delete still proceeds; the row may then need a restart to leave.
+		return false
+	}
+}
+
+/**
  * Release every registry reference a deleted session still holds.
  *
  * These go through the registry's public methods rather than editing
@@ -192,6 +236,13 @@ async function sessionActivity(ctx, sessionId) {
  * mutation and would bypass its pending-mutation bookkeeping. Dropping an id
  * from any of these sets cannot introduce an unknown referent, so all of them
  * are safe on a session that is already gone.
+ *
+ * The archive set is deliberately NOT released. It is the filter that keeps the
+ * row hidden (`sessionVisible` returns false for an archived id in the default
+ * view), so dropping it would put the row straight back — which is exactly the
+ * mistake an earlier version of this file made. An archived id whose session no
+ * longer exists anywhere renders nothing, because the sidebar iterates the
+ * session catalog and consults the archive set only as a filter.
  *
  * Workspace *membership* must be detached explicitly. An earlier version of
  * this file assumed otherwise, on the strength of the registry's own filter
@@ -203,8 +254,7 @@ async function sessionActivity(ctx, sessionId) {
  * stale entry, so it stays a member forever, and the sidebar keeps rendering a
  * row for a conversation that no longer exists. `reportFilteredCandidates()`
  * only logs a warning for such ids; it does not prune them. Only a restart
- * rebuilds the index and makes the ghost vanish — which is exactly the
- * reported symptom.
+ * rebuilds the index and makes the ghost vanish.
  *
  * @param ctx - the plugin context.
  * @param sessionId - the deleted session.
@@ -214,13 +264,14 @@ async function releaseRegistryReferences(ctx, sessionId) {
 	const registry = ctx.get('workspaceRegistry')
 	if (registry === undefined || registry === null) return []
 	const released = []
-	for (const method of ['unarchiveSession', 'unpinSession']) {
-		if (typeof registry[method] !== 'function') continue
+	// `unpinSession` only. Never `unarchiveSession`: the archive membership is
+	// what hides the row, so releasing it would undo the fix.
+	if (typeof registry.unpinSession === 'function') {
 		try {
-			await registry[method](sessionId)
-			released.push(method)
+			await registry.unpinSession(sessionId)
+			released.push('unpinSession')
 		} catch {
-			// Not archived / not pinned / unknown: nothing to release.
+			// Not pinned / unknown: nothing to release.
 		}
 	}
 
@@ -272,12 +323,88 @@ function isLive(ctx, sessionId) {
 }
 
 /**
+ * Read one session's durable header, live-first.
+ *
+ * Two sources, because a session may be only one of them:
+ *
+ * - `ctx.sessions.get(id).header` — the live in-memory header (a public field on
+ *   the Session, not a getter).
+ * - `ctx.sessionPersistence.list()` — snapshots shaped
+ *   `{ header, revision, sizeBytes }`, which is exactly how the workspace
+ *   registry builds its own index (`dsh-workspace/lib/index.js:893`).
+ *
+ * `header.origin === 'subagent'` is the marker that matters. The sidebar hides
+ * every subagent row (`sessionVisible` returns false for it), and better-sidebar
+ * creates each Side Chat thread as a durable subagent child — `origin:
+ * 'subagent'`, parent set, title prefixed `Side: `
+ * (dsh-better-sidebar/src/sidechat-routes.ts:309-313). Deleting such a session
+ * leaves the Side Chat tab orphaned, so it must be refused even though the
+ * sidebar offers no menu row for it.
+ *
+ * @param ctx - the plugin context.
+ * @param sessionId - the session to inspect.
+ * @returns the header, or undefined when neither source has it.
+ */
+async function sessionHeader(ctx, sessionId) {
+	try {
+		const live = ctx.get('sessions')?.get?.(sessionId)
+		if (live?.header !== undefined) return live.header
+	} catch {
+		// No session store: fall through to persistence.
+	}
+	try {
+		const snapshots = await ctx.get('sessionPersistence')?.list?.()
+		if (!Array.isArray(snapshots)) return undefined
+		for (const snapshot of snapshots) {
+			// Tolerate both shapes: the documented `{ header }` snapshot and a
+			// bare header, which is what an older backend returned.
+			const header = snapshot?.header ?? snapshot
+			if (header?.id === sessionId) return header
+		}
+		return undefined
+	} catch {
+		// A storage fault must not be read as "not a subagent": the guard below
+		// only refuses on a POSITIVE match, so an unreadable header deletes.
+		return undefined
+	}
+}
+
+/**
+ * Refuse to delete a subagent-origin session, which includes every Side Chat
+ * thread.
+ *
+ * The sidebar never renders a row for one of these, so the user cannot normally
+ * reach this plugin's menu on them — but the route is reachable directly, and a
+ * guard that only exists in the UI is not a guard. Refusing here keeps a Side
+ * Chat tab from being orphaned, which is the concrete harm: better-sidebar
+ * resolves those tabs by session id, so removing the session leaves a tab that
+ * can never load.
+ *
+ * @param ctx - the plugin context.
+ * @param sessionId - the session to check.
+ * @throws with code `subagent-session` when the session is subagent-origin.
+ */
+async function refuseSubagent(ctx, sessionId) {
+	const header = await sessionHeader(ctx, sessionId)
+	if (header?.origin !== 'subagent') return
+	const parent = typeof header.parentSession === 'string' ? header.parentSession : undefined
+	const error = new Error(
+		'这是一个子代理（subagent）会话，不能删除。'
+		+ (parent === undefined ? '' : '它属于会话 ' + parent + '；')
+		+ '删除会让侧边对话标签页或父会话残留一个打不开的孤儿。请改为删除它的父会话。',
+	)
+	error.code = 'subagent-session'
+	error.parentSession = parent
+	throw error
+}
+
+/**
  * Permanently delete one session and every durable trace of it.
  *
  * @param ctx - the plugin context.
  * @param sessionId - the session to destroy.
  * @returns a result describing what was removed.
- * @throws when the session is running, or when nothing could be found.
+ * @throws when the session is running, is a subagent, or when nothing could be found.
  */
 /**
  * Announce a deleted session the way the Session Controller does.
@@ -337,6 +464,12 @@ async function purgeSession(ctx, sessionId) {
 		throw error
 	}
 
+	// Refuse a subagent-origin session — which includes every Side Chat thread —
+	// before anything is touched. The sidebar hides those rows, so the plugin's
+	// own menu is unreachable on them, but the route is not: a guard that lives
+	// only in the UI is not a guard.
+	await refuseSubagent(ctx, sessionId)
+
 	// Read liveness BEFORE removing anything. A session still attached to the
 	// Host's SessionStore keeps being listed by the Host's catalog (which unions
 	// live memory over the disk listing), so its sidebar row cannot disappear in
@@ -354,12 +487,24 @@ async function purgeSession(ctx, sessionId) {
 		// deletion succeeded while the client failed to drop the row, and the user
 		// then clicks the stale row again. Refusing here would be technically
 		// truthful and practically useless, so treat the second click as an
-		// idempotent delete: release whatever registry references are still
-		// dangling so the ghost cannot come back, and report success.
+		// idempotent delete: hide the row and release whatever registry
+		// references are still dangling, and report success.
+		//
+		// `archiveForRemoval` cannot succeed here (the registry refuses an id it
+		// cannot find), which is harmless: the archive membership from the first
+		// click is still in place and still hiding the row.
+		const archived = await archiveForRemoval(ctx, sessionId)
 		const released = await releaseRegistryReferences(ctx, sessionId)
 		const announced = announceRemoval(ctx, sessionId)
-		return { sessionId, removedDirs: 0, removedCache: false, released, announced, wasLive, alreadyGone: true }
+		return { sessionId, removedDirs: 0, removedCache: false, archived, released, announced, wasLive, alreadyGone: true }
 	}
+
+	// Hide the row FIRST, while the session is still findable: the registry
+	// refuses to archive an id it cannot resolve, so this has to precede the
+	// filesystem delete. Once the archive set holds the id, the sidebar's
+	// visibility filter drops the row even though the Host may still hold the
+	// session in memory — that is what removes the need for a restart.
+	const archived = await archiveForRemoval(ctx, sessionId)
 
 	// A missing session id is only valid when nothing at all is left; a
 	// malformed id is caught earlier, so reaching here with dirs === 0 still
@@ -370,7 +515,7 @@ async function purgeSession(ctx, sessionId) {
 	const released = await releaseRegistryReferences(ctx, sessionId)
 	const announced = announceRemoval(ctx, sessionId)
 
-	return { sessionId, removedDirs, removedCache, released, announced, wasLive, alreadyGone: false }
+	return { sessionId, removedDirs, removedCache, archived, released, announced, wasLive, alreadyGone: false }
 }
 
 /**
@@ -406,14 +551,21 @@ async function readSessionId(request) {
  */
 function failureOf(error) {
 	const code = typeof error?.code === 'string' ? error.code : 'purge-failed'
+	// 409 for both refusals: the request was well-formed, but the session is in
+	// a state that forbids deletion (running work, or subagent origin).
 	const status = code === 'bad-request'
 		? 400
-		: code === 'session-running'
+		: code === 'session-running' || code === 'subagent-session'
 			? 409
 			: code === 'session-not-found' ? 404 : 500
 	return {
 		status,
-		body: { ok: false, code, message: String(error?.message ?? error) },
+		body: {
+			ok: false,
+			code,
+			message: String(error?.message ?? error),
+			...error?.parentSession === undefined ? {} : { parentSession: error.parentSession },
+		},
 	}
 }
 

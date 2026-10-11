@@ -131,7 +131,8 @@ async function rm(p) {
 
 const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath',
 	'findSessionDirs', 'exists', 'removeIfPresent', 'sessionActivity', 'isLive',
-	'releaseRegistryReferences', 'announceRemoval', 'purgeSession']
+	'sessionHeader', 'refuseSubagent', 'archiveForRemoval', 'releaseRegistryReferences',
+	'announceRemoval', 'purgeSession']
 const body = names.map((n) => extractFunction(source, n)).join('\n\n')
 
 // eslint-disable-next-line no-new-func
@@ -164,7 +165,19 @@ function makeCtx(live, agentBacked = live) {
 	const registry = {
 		archivedSessionIds: [],
 		list: () => workspaces,
-		async unarchiveSession() {},
+		// Mirrors `workspaceRegistry.archiveSession`: it refuses an id it cannot
+		// resolve, and it drops the pin in the same write. A session already in
+		// the set resolves early, BEFORE the existence check
+		// (dsh-workspace/lib/index.js:526-527) — which is what makes the
+		// client-side re-assert after the delete safe.
+		async archiveSession(id) {
+			if (this.archivedSessionIds.includes(id)) return
+			if (!attached.has(id)) throw new Error(`unknown session ${id}`)
+			this.archivedSessionIds = [...this.archivedSessionIds, id]
+		},
+		async unarchiveSession(id) {
+			this.archivedSessionIds = this.archivedSessionIds.filter((x) => x !== id)
+		},
 		async unpinSession() {},
 	}
 	const emitted = []
@@ -241,6 +254,52 @@ check('purge reports the cache removed', result.removedCache === true)
 check('purge removed the log from disk', !disk.has(`${PROJ_A}/${ENCODE(TARGET)}/session.v4.jsonl.zstd`))
 check('purge removed the cache from disk', !disk.has(`${CACHE}/${TARGET}.json`))
 check('purge left the other session untouched', disk.has(`${PROJ_A}/${ENCODE(OTHER)}/session.v4.jsonl.zstd`))
+
+// THE FIX. The row is hidden because the session joined the archive set, which
+// the sidebar's own visibility filter drops in the default view
+// (`sessionVisible`, dsh-client-ui-workspace client.js:361). This is what makes
+// the row leave immediately WITHOUT a restart, even though the Host still holds
+// the session in memory.
+check('REGRESSION: the deleted session was archived, which hides its row',
+	result.archived === true, JSON.stringify(result))
+check('REGRESSION: the archive membership was KEPT (never released)',
+	ctxA.get('workspaceRegistry').archivedSessionIds.includes(TARGET),
+	JSON.stringify(ctxA.get('workspaceRegistry').archivedSessionIds))
+check('REGRESSION: the archive release step was never invoked',
+	!result.released.includes('unarchiveSession'), JSON.stringify(result.released))
+
+// ORDERING. `archiveSession` refuses an id it cannot resolve
+// (dsh-workspace/lib/index.js:527 `sessionKnown`), so archiving MUST precede the
+// filesystem delete. Prove it by observing that the session was still findable
+// when the archive call ran.
+{
+	disk.clear()
+	seed(TARGET)
+	const order = []
+	const ctx = makeCtx([TARGET])
+	const registry = ctx.get('workspaceRegistry')
+	const realArchive = registry.archiveSession.bind(registry)
+	registry.archiveSession = async (id) => {
+		// The log must still exist at this moment, or the real registry would
+		// have thrown and the row would never be hidden.
+		order.push(`archive:logPresent=${disk.has(`${PROJ_A}/${ENCODE(id)}/session.v4.jsonl.zstd`)}`)
+		return realArchive(id)
+	}
+	await purgeSession(ctx, TARGET)
+	check('REGRESSION: archive runs BEFORE the log is removed',
+		order.length === 1 && order[0] === 'archive:logPresent=true', JSON.stringify(order))
+}
+
+// A registry that refuses to archive (unknown id) must not break the delete.
+{
+	disk.clear()
+	seed(TARGET)
+	const ctx = makeCtx([]) // not resolvable by the registry
+	const resultUnknown = await purgeSession(ctx, TARGET)
+	check('CONTROL: a refused archive still deletes the files',
+		resultUnknown.removedDirs === 1 && resultUnknown.archived === false,
+		JSON.stringify(resultUnknown))
+}
 
 // THE SYMPTOM. The files are gone, so the disk contribution is empty, but the
 // Host store still holds the session, so the union still lists it.

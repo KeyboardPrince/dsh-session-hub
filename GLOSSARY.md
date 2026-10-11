@@ -34,21 +34,37 @@ DSH 中一次对话的持久化单位。拥有唯一 id、自带标题、归属�
 
 指已被永久删除、却仍有引用残留的会话：列表里出现打不开的坏行，或工作区里留下空指向。
 
-本机上有三种残留，各有各的成因。**注意：下面第 1 条是插件改不掉的限制，不是 bug。**
+**关键区分：「宿主目录还列出它」和「界面上还看得见它」是两件事。** 本插件只保证后者——而后者已经
+彻底解决，靠的是归档过滤器。
 
+- **归档成员资格（这是修复手段，不是残留）**：侧边栏的可见性规则本身就是一个归档过滤器
+  （`sessionVisible`，`dsh-client-ui-workspace/lib/client.js:357-367`）：默认视图下
+  `case "default": return !archived.has(session.id)`——**已归档的会话根本不渲染**。所以删除前先
+  `archiveSession`，行就立刻消失，哪怕宿主还在内存里持有它。**这份成员资格必须保留**：释放它
+  （`unarchiveSession`）会把行放回来，这正是「变为未分组」的成因。
 - **宿主内存（活着的会话）**：宿主的会话目录是「磁盘 ∪ 内存」的并集
   （`SessionCorpus.listSessions()`，`dsh-session-query/lib/index.js:95-116`），内存那一轮跑在后面
   并按 id 覆盖。所以只要会话还挂在 `SessionStore` 上，**每次拉取都会重新列出它，与磁盘无关**。
   会话离开 store 只有一条路——`SessionStore.enter()` 返回的 disposer，归创建它的 fiber 所有，
-  公开服务与事件上**没有任何**驱逐入口。所以这一条**只能靠重启清除**。插件能做的是把它测出来
-  （`wasLive`）并如实告诉用户，而不是假装删掉了。
-  （曾有结论说成因是「客户端常驻引用把行复活」和「刷新救不回」——**两者都是错的**：
-  `projectList()` 只为子代理行重新注入；`mergeOrderedBaseline` 只保留新基线里存在的 id。）
+  公开服务与事件上**没有任何**驱逐入口。**这一条改不掉，但它已经不影响界面**：归档过滤器把行
+  隐藏了。
 - **工作区成员资格**：`workspaceRegistry` 按 header 索引过滤 `sessionIds`，但该索引是**启动时**建的、
   运行期只增不减，过期项只记一条警告、从不修剪。删除时必须显式 `detachSession`。
-  这正是用户曾看到「变为未分组」的原因——归属摘掉了，但行还在宿主内存里。
-- **归档成员资格**：归档行是从注册表的归档集合渲染的，而不是只从会话目录。删除归档会话时必须
-  释放那份归档成员资格（宿主侧 `unarchiveSession`，客户端侧 `uiWorkspace.unarchiveSession`）。
+
+**曾经写错、现已纠正的三条结论**（都由 CONTROL 用例钉住，防止回退）：
+
+1. ❌「客户端常驻引用把行复活」——错。`projectList()` 只为子代理行重新注入。
+2. ❌「刷新救不回这一行」——错。`mergeOrderedBaseline` 只保留新基线里存在的 id。
+3. ❌「必须重启才能让行消失」——错。归档过滤器就能让它消失。
+
+## 子代理会话（Subagent session）
+
+`header.origin === 'subagent'` 的会话。侧边栏对它们**永不渲染**（`sessionVisible` 第一行），所以
+本插件的菜单行不可能出现在它们上面——但路由是直接可达的。
+
+better-sidebar 的每个**侧边对话（Side Chat）线程**都是这类：`origin: 'subagent'` + `parentSession`
++ 标题前缀 `Side: `（`dsh-better-sidebar/src/sidechat-routes.ts:309-313`）。删掉它会让那个侧边
+标签页变成**永远打不开的孤儿**，因此宿主端硬拒绝（`409 subagent-session`）。
 
 「活着的会话」与「运行中的会话」不是一回事：一个会话可以空闲但仍挂在 store 里（`ctx.sessions`）
 而没有 agent 在跑（`ctx.agents`），两个集合并不相同。判断残留必须以 `ctx.sessions` 为准。
