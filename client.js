@@ -1,13 +1,16 @@
 /**
  * dsh-purge — Client half.
  *
- * Adds one row to the bottom of a session row's "..." menu
- * (`sidebar.workspaces.session.menu.item`, order 500, after the shipped
- * archive row at 400) and one confirmation dialog.
+ * Adds two rows to the bottom of a session row's "..." menu
+ * (`sidebar.workspaces.session.menu.item`, after the shipped archive row at
+ * 400): "move to trash" for that one session, and "manage in bulk", which
+ * opens a dialog for ticking several sessions at once and for the trash
+ * itself. Every row that acts on the catalog opens a dialog from a shared
+ * store; nothing deletes anything for good except the trash actions.
  *
  * Two structural facts drive the shape of this file:
  *
- * 1. The dialog cannot live inside the menu row. The row unmounts with the
+ * 1. A dialog cannot live inside the menu row. The row unmounts with the
  *    menu (the shipped source says so outright: "The dialog lives outside the
  *    row menu because the row unmounts with the menu"), so the row only writes
  *    a request into a shared store and a separate `shell.overlay` entry
@@ -36,12 +39,8 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-purge.delete'
-		/** Host route for everything the management page needs. */
+		/** Host route for everything the management dialog needs. */
 		const API_ROUTE = 'api/dsh-purge.api'
-		/** Our own settings page. A fresh id sits beside the shipped pages. */
-		const SECTION_ID = 'dsh-purge-sessions'
-		/** Priority values, ordered worst-last so a plain descending sort works. */
-		const PRIORITY_LABELS = ['priority.none', 'priority.low', 'priority.normal', 'priority.high']
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -109,6 +108,15 @@ window.__ModuleLoader__.load({
 				h('path', { key: 0, d: 'M2.5 2.5L13.5 13.5', stroke: 'currentColor' }),
 				h('path', { key: 1, d: 'M13.5 2.5L2.5 13.5', stroke: 'currentColor' }),
 			])
+		}
+
+		/** Checkbox-list glyph for the bulk-management row. */
+		function ListIcon() {
+			const rows = [
+				'M2.5 4.5H4.5', 'M2.5 8H4.5', 'M2.5 11.5H4.5',
+				'M6.5 4.5H13.5', 'M6.5 8H13.5', 'M6.5 11.5H13.5',
+			]
+			return icon16(rows.map((d, i) => h('path', { key: i, d, stroke: 'currentColor' })))
 		}
 
 		// ---------------------------------------------------------------------
@@ -269,19 +277,21 @@ window.__ModuleLoader__.load({
 		 * @param props.description - optional lead paragraph.
 		 * @param props.children - optional body.
 		 * @param props.footer - optional footer actions.
+		 * @param props.wide - use the wider dialog for a list.
 		 * @returns the dialog, or null.
 		 */
-		function PurgeModal({ open, onClose, title, closeLabel, description, children, footer }) {
+		function PurgeModal({ open, onClose, title, closeLabel, description, children, footer, wide }) {
 			const dialogRef = useRef(null)
 			// Called before the early return so hook order stays stable.
 			useModalLayer(dialogRef, open, onClose)
 			if (open !== true) return null
+			const className = wide === true ? 'dshpurge-modal-dialog dshpurge-modal-dialog-wide' : 'dshpurge-modal-dialog'
 			return h('div', { className: 'dshpurge-modal-root', role: 'presentation' },
 				h('div', { className: 'dshpurge-modal-mask', 'aria-hidden': 'true', onClick: onClose }),
 				h('div', {
 					ref: dialogRef,
 					tabIndex: -1,
-					className: 'dshpurge-modal-dialog',
+					className,
 					role: 'dialog',
 					'aria-modal': 'true',
 					'aria-label': title,
@@ -307,14 +317,18 @@ window.__ModuleLoader__.load({
 		 * @param props.danger - destructive text colour.
 		 * @param props.disabled - unavailable.
 		 * @param props.autoFocus - marks the initial focus target.
+		 * @param props.small - the compact size used inside rows.
 		 * @param props.onClick - click handler.
 		 * @param props.children - label.
 		 * @returns the button.
 		 */
-		function PurgeButton({ danger, disabled, autoFocus, onClick, children }) {
+		function PurgeButton({ danger, disabled, autoFocus, small, onClick, children }) {
+			const classes = ['dshpurge-button']
+			if (danger === true) classes.push('dshpurge-button-danger')
+			if (small === true) classes.push('dshpurge-button-sm')
 			return h('button', {
 				type: 'button',
-				className: danger === true ? 'dshpurge-button dshpurge-button-danger' : 'dshpurge-button',
+				className: classes.join(' '),
 				disabled: disabled === true,
 				'data-modal-autofocus': autoFocus === true ? '' : undefined,
 				onClick,
@@ -326,17 +340,16 @@ window.__ModuleLoader__.load({
 		// ---------------------------------------------------------------------
 
 		/**
-		 * The `sidebar.workspaces.session.menu.item` row.
+		 * The `sidebar.workspaces.session.menu.item` row that trashes one session.
 		 *
-		 * The label follows the row's archive state, so one registration serves
-		 * both requested entries: a normal row reads "删除会话" and an archived
-		 * row reads "删除归档". Both name the same permanent deletion.
+		 * The label follows the row's archive state so an archived row reads
+		 * differently, but both entries name the same move to the trash; nothing
+		 * here deletes anything for good.
 		 *
 		 * @param props.sessionId - the session this occurrence belongs to.
 		 * @param props.displayTitle - its display title.
 		 * @param props.useMenuOpenState - the menu's own open state.
 		 * @param props.useWorkspaces - workspace snapshot selector (archive set).
-		 * @param props.useSessionStatus - session status selector (running hint).
 		 * @param props.requestDelete - opens the confirmation dialog.
 		 * @param props.t - locale lookup for this namespace.
 		 * @returns the row.
@@ -356,6 +369,31 @@ window.__ModuleLoader__.load({
 					requestDelete(sessionId, displayTitle)
 				},
 			}, t(archived === true ? 'menu.deleteArchived' : 'menu.deleteSession'))
+		}
+
+		/**
+		 * The second `sidebar.workspaces.session.menu.item` row: bulk management.
+		 *
+		 * The menu's keyboard walk reads `button[role="menuitem"]` out of the
+		 * DOM, so this cannot be a second button inside the row above — it is a
+		 * separate registration with its own order.
+		 *
+		 * @param props.useMenuOpenState - the menu's own open state.
+		 * @param props.openManager - opens the batch dialog.
+		 * @param props.t - locale lookup for this namespace.
+		 * @returns the row.
+		 */
+		function PurgeManageMenuItem(props) {
+			const { useMenuOpenState, openManager, t } = props
+			const [, setMenuOpen] = useMenuOpenState()
+			return h(MenuItemButton, {
+				icon: ListIcon(),
+				title: t('manage.title'),
+				onSelect: () => {
+					setMenuOpen(false)
+					openManager()
+				},
+			}, t('manage.menu'))
 		}
 
 		// ---------------------------------------------------------------------
@@ -480,31 +518,32 @@ window.__ModuleLoader__.load({
 		}
 
 		// ---------------------------------------------------------------------
-		// The settings page: bulk cleanup, sizes, annotations, trash
+		// The batch manager dialog
 		// ---------------------------------------------------------------------
 
 		/**
-		 * View state for the session manager page.
+		 * View state for the batch manager dialog.
 		 *
-		 * The page is store-driven rather than `useState`-driven for the same
-		 * reason the confirmation dialog is: the offline test drives this
-		 * component through a stubbed React whose `useState` cannot carry a
-		 * value from one render to the next, while `useSyncExternalStore` reads
-		 * the real current value. Everything the user can change — filters,
+		 * Store-driven rather than `useState`-driven for the same reason the
+		 * confirmation dialog is: the offline test drives this component
+		 * through a stubbed React whose `useState` cannot carry a value from
+		 * one render to the next, while `useSyncExternalStore` reads the real
+		 * current value. Everything the user can change — the open tab, the
 		 * selection, the last batch result — therefore lives in one object.
+		 *
+		 * `open` is part of the snapshot rather than a prop because the menu
+		 * row that opens this dialog unmounts with its menu: the request has
+		 * to outlive the row that made it.
 		 *
 		 * @returns the store.
 		 */
-		function createManagerStore() {
+		function createBatchStore() {
 			return createStore({
+				open: false,
+				tab: 'sessions',
 				phase: 'idle',
 				data: null,
 				error: null,
-				search: '',
-				tag: '',
-				priority: '',
-				includeSubagents: false,
-				orphansOnly: false,
 				selected: [],
 				busy: false,
 				result: null,
@@ -547,55 +586,15 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Split the tag field on commas.
+		 * Ask the user to confirm something irreversible.
 		 *
-		 * @param text - the raw input value.
-		 * @returns the trimmed, non-empty tags.
-		 */
-		function parseTags(text) {
-			return String(text ?? '')
-				.split(',')
-				.map((tag) => tag.trim())
-				.filter((tag) => tag !== '')
-		}
-
-		/**
-		 * Apply the page's filters to the Host's rows.
+		 * A missing `window.confirm` is treated as consent rather than refusal,
+		 * because that is the honest reading of a non-browser host: there is
+		 * nobody to ask, and silently returning false would make the action
+		 * unreachable rather than safe.
 		 *
-		 * Kept free of React so the rules stay one readable function: a subagent
-		 * row is hidden unless it is asked for, orphan-only keeps just the rows
-		 * whose parent is gone, and the search box matches title, path and id so
-		 * a row can be found by whatever the user remembers about it.
-		 *
-		 * @param rows - the Host's session rows.
-		 * @param view - the current filters plus the annotation map.
-		 * @param titleOf - resolves a session's display title.
-		 * @returns the rows to render.
-		 */
-		function visibleSessions(rows, view, titleOf) {
-			const query = String(view?.search ?? '').trim().toLowerCase()
-			const annotations = view?.annotations ?? {}
-			return (Array.isArray(rows) ? rows : []).filter((row) => {
-				if (view?.includeSubagents !== true && row.origin === 'subagent') return false
-				if (view?.orphansOnly === true && row.orphan !== true) return false
-				const annotation = annotations[row.sessionId]
-				if (view?.tag !== undefined && view.tag !== '' && !(annotation?.tags ?? []).includes(view.tag)) return false
-				if (view?.priority !== undefined && view.priority !== ''
-					&& String(annotation?.priority ?? 0) !== view.priority) return false
-				if (query === '') return true
-				const title = titleOf(row.sessionId) ?? ''
-				return `${title}\n${row.cwd ?? ''}\n${row.sessionId}`.toLowerCase().includes(query)
-			})
-		}
-
-		/**
-		 * Ask before an irreversible step.
-		 *
-		 * A missing `confirm` (the offline test, a non-browser host) must not
-		 * block the action, so the guard treats "no way to ask" as consent.
-		 *
-		 * @param message - what is about to happen.
-		 * @returns whether to proceed.
+		 * @param message - what to ask.
+		 * @returns whether to go ahead.
 		 */
 		function confirmOnPage(message) {
 			if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
@@ -620,297 +619,205 @@ window.__ModuleLoader__.load({
 			if (row.live === true) {
 				badges.push(h('span', { key: 'live', className: 'dshpurge-badge dshpurge-badge-live' }, t('row.live')))
 			}
-			return badges.length === 0 ? null : h('div', null, badges)
+			return badges.length === 0 ? null : h(Fragment, null, badges)
 		}
 
 		/**
-		 * One row's tags, note and priority, with its own Save.
+		 * What a session row says under its title.
 		 *
-		 * These three fields are plugin state: they go to the plugin's own file
-		 * under DSH_HOME and never into a session log, which is what keeps them
-		 * out of a model's context.
+		 * Size is only there when the Host could measure a log file; a session
+		 * created in this process has nothing written yet, and a dash would be
+		 * noise, so the field is simply left out.
 		 *
-		 * @param props.sessionId - the session being annotated.
-		 * @param props.annotation - what is stored now.
-		 * @param props.onSave - called with the edited fields.
-		 * @param props.t - locale lookup.
-		 * @returns the editor.
+		 * @param row - the Host's row.
+		 * @returns the subtitle text.
 		 */
-		function AnnotationEditor({ sessionId, annotation, onSave, t }) {
-			const [tags, setTags] = useState((annotation?.tags ?? []).join(', '))
-			const [note, setNote] = useState(annotation?.note ?? '')
-			const [priority, setPriority] = useState(String(annotation?.priority ?? 0))
-			const [saved, setSaved] = useState(false)
-			const save = () => {
-				setSaved(false)
-				const pending = onSave(sessionId, { tags: parseTags(tags), note, priority: Number(priority) })
-				if (pending !== undefined && typeof pending.then === 'function') pending.then(() => setSaved(true))
-			}
-			return h(Fragment, null,
-				h('div', { className: 'dshpurge-toolbar' },
-					h('input', {
-						className: 'dshpurge-input',
-						type: 'text',
-						value: tags,
-						placeholder: t('tag.placeholder'),
-						'aria-label': t('filter.tag'),
-						onChange: (event) => setTags(event.target.value),
-					}),
-					h('select', {
-						className: 'dshpurge-select',
-						value: priority,
-						'aria-label': t('filter.priority'),
-						onChange: (event) => setPriority(event.target.value),
-					}, PRIORITY_LABELS.map((key, index) => h('option', { key, value: String(index) }, t(key)))),
-					h(PurgeButton, { onClick: save }, t('tag.save')),
-					saved === true && h('span', { className: 'dshpurge-muted' }, t('tag.saved'))),
-				h('textarea', {
-					className: 'dshpurge-textarea',
-					value: note,
-					placeholder: t('note.placeholder'),
-					'aria-label': t('note.placeholder'),
-					onChange: (event) => setNote(event.target.value),
-				}))
+		function sessionSubtitle(row) {
+			const parts = []
+			if (typeof row.cwd === 'string' && row.cwd !== '') parts.push(row.cwd)
+			if (typeof row.sizeBytes === 'number' && Number.isFinite(row.sizeBytes)) parts.push(formatBytes(row.sizeBytes))
+			if (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) parts.push(formatTime(row.createdAt))
+			return parts.join(' · ')
 		}
 
 		/**
-		 * The retention-window form.
+		 * One tickable session in the bulk list.
 		 *
-		 * @param props.days - the stored window.
-		 * @param props.onSave - called with the edited number of days.
-		 * @param props.onClean - runs a cleanup pass now.
-		 * @param props.busy - a Host call is in flight.
+		 * @param props.row - the Host's row.
+		 * @param props.title - its display title, or its id.
+		 * @param props.checked - whether it is selected.
+		 * @param props.onToggle - flips the selection.
 		 * @param props.t - locale lookup.
-		 * @returns the form.
+		 * @returns the row.
 		 */
-		function AutoCleanForm({ days, onSave, onClean, busy, t }) {
-			const [value, setValue] = useState(String(days ?? 0))
-			return h('div', { className: 'dshpurge-toolbar' },
-				h('label', { className: 'dshpurge-check' }, t('settings.autoCleanDays')),
+		function BatchSessionRow({ row, title, checked, onToggle, t }) {
+			const subtitle = sessionSubtitle(row)
+			return h('li', { className: 'dshpurge-list-row' },
 				h('input', {
-					className: 'dshpurge-input',
-					type: 'number',
-					min: 0,
-					value,
-					'aria-label': t('settings.autoCleanDays'),
-					onChange: (event) => setValue(event.target.value),
+					type: 'checkbox',
+					className: 'dshpurge-check',
+					checked: checked === true,
+					'aria-label': title,
+					onChange: () => onToggle(row.sessionId),
 				}),
-				h(PurgeButton, {
-					disabled: busy === true,
-					onClick: () => onSave(Math.max(0, Math.trunc(Number(value) || 0))),
-				}, t('settings.save')),
-				h(PurgeButton, { disabled: busy === true, onClick: onClean }, t('settings.cleanNow')))
+				h('div', { className: 'dshpurge-row-body' },
+					h('div', { className: 'dshpurge-row-main' }, title, SessionBadges({ row, t })),
+					subtitle !== '' && h('div', { className: 'dshpurge-row-sub' }, subtitle)))
 		}
 
 		/**
-		 * The `settings.section` page.
+		 * One entry in the trash, with the two things that can happen to it.
 		 *
-		 * Everything factual on it comes from the Host (`list`, `deleteMany`,
-		 * `restore`, …). Titles are the exception: the Host's session header has
-		 * no title field at all, so the display title is read from the Client
-		 * catalog and the id is the fallback.
+		 * @param props.entry - the Host's trash entry.
+		 * @param props.busy - a Host call is in flight.
+		 * @param props.onRestore - puts it back where it came from.
+		 * @param props.onPurge - deletes it for good.
+		 * @param props.t - locale lookup.
+		 * @returns the row.
+		 */
+		function BatchTrashRow({ entry, busy, onRestore, onPurge, t }) {
+			const title = typeof entry.title === 'string' && entry.title !== '' ? entry.title : String(entry.sessionId ?? entry.entryId)
+			const parts = []
+			if (typeof entry.trashedAt === 'number' && Number.isFinite(entry.trashedAt)) {
+				parts.push(`${t('trash.trashedAt')} ${formatTime(entry.trashedAt)}`)
+			}
+			if (typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes)) {
+				parts.push(`${t('trash.size')} ${formatBytes(entry.sizeBytes)}`)
+			}
+			return h('li', { className: 'dshpurge-list-row' },
+				h('div', { className: 'dshpurge-row-body' },
+					h('div', { className: 'dshpurge-row-main' }, title),
+					h('div', { className: 'dshpurge-row-sub' }, parts.length === 0 ? t('trash.missingMeta') : parts.join(' · '))),
+				h('div', { className: 'dshpurge-row-actions' },
+					h(PurgeButton, { small: true, disabled: busy, onClick: () => onRestore(entry.entryId) }, t('trash.restore')),
+					h(PurgeButton, {
+						small: true, danger: true, disabled: busy, onClick: () => onPurge(entry.entryId),
+					}, t('trash.purge'))))
+		}
+
+		/**
+		 * The `shell.overlay` entry for bulk management.
 		 *
-		 * @param props.managerStore - the page's view state.
-		 * @param props.loadManager - pulls the Host's list.
-		 * @param props.annotate - writes tags, note and priority.
-		 * @param props.trashOne - moves one session to the trash.
-		 * @param props.trashSelected - moves many, reporting each outcome.
+		 * One dialog with two tabs: the live catalog (tick rows, move them to
+		 * the trash together) and the trash itself (restore or delete for good).
+		 * The trash half is why the plugin still has an entry point for undo
+		 * after the settings page was dropped.
+		 *
+		 * Everything the user can change lives in the shared store, because the
+		 * offline test's stubbed React cannot carry `useState` across renders
+		 * and because the menu row that opens this unmounts with its menu.
+		 *
+		 * @param props.store - the shared batch store.
+		 * @param props.openManager - opens the dialog and loads it.
+		 * @param props.closeManager - dismisses it.
+		 * @param props.setTab - switches between sessions and trash.
+		 * @param props.toggleSelect - flips one session's tick.
+		 * @param props.setSelection - replaces the whole selection.
+		 * @param props.trashSelected - trashes the ticked sessions.
 		 * @param props.restoreEntry - restores one trash entry.
 		 * @param props.purgeEntry - deletes one trash entry for good.
 		 * @param props.emptyTrash - deletes every trash entry for good.
-		 * @param props.saveSettings - stores the retention window.
-		 * @param props.cleanNow - runs the retention pass.
-		 * @param props.useSessions - catalog selector hook (titles live there).
+		 * @param props.useSessions - catalog selector hook, for display titles.
 		 * @param props.t - locale lookup.
-		 * @returns the page.
+		 * @returns the dialog, or null when it is closed.
 		 */
-		function SessionManagerPanel(props) {
+		function BatchManagerDialog(props) {
 			const {
-				managerStore, loadManager, annotate, trashOne, trashSelected,
-				restoreEntry, purgeEntry, emptyTrash, saveSettings, cleanNow, useSessions, t,
+				store, closeManager, setTab, toggleSelect, setSelection,
+				trashSelected, restoreEntry, purgeEntry, emptyTrash, useSessions, t,
 			} = props
-			const view = useSyncExternalStore(managerStore.subscribe, managerStore.getSnapshot)
-			// The shell mounts this page only while it is the selected section, so
-			// the first mount is the moment to ask the Host for the list.
-			useEffect(() => {
-				if (managerStore.getSnapshot().phase === 'idle') loadManager()
-			}, [])
-			const byId = typeof useSessions === 'function' ? useSessions((state) => state.byId) : undefined
-			const patch = (next) => managerStore.set({ ...managerStore.getSnapshot(), ...next })
-			const titleOf = (sessionId) => byId?.[sessionId]?.displayTitle ?? sessionId
+			const view = useSyncExternalStore(store.subscribe, store.getSnapshot)
+			const catalog = useSessions((state) => state?.byId) ?? {}
+			if (view.open !== true) return null
 
-			const data = view.data
-			const annotations = data?.annotations ?? {}
-			const rows = visibleSessions(data?.sessions, { ...view, annotations }, titleOf)
+			const data = view.data ?? {}
+			const sessions = Array.isArray(data.sessions) ? data.sessions : []
+			const trash = Array.isArray(data.trash) ? data.trash : []
 			const selected = Array.isArray(view.selected) ? view.selected : []
-			const selectable = rows.filter((row) => row.live !== true).map((row) => row.sessionId)
-			const orphans = rows.filter((row) => row.orphan === true && row.live !== true).map((row) => row.sessionId)
-			const trashRows = Array.isArray(data?.trash) ? data.trash : []
-			const tagOptions = [...new Set(Object.values(annotations).flatMap((entry) => entry?.tags ?? []))].sort()
-			const busy = view.busy === true
+			const pretty = (sessionId) => {
+				const entry = catalog[sessionId]
+				return typeof entry?.displayTitle === 'string' && entry.displayTitle !== '' ? entry.displayTitle : sessionId
+			}
+			const tab = (id) => h('button', {
+				key: id,
+				type: 'button',
+				className: 'dshpurge-tab',
+				role: 'tab',
+				'aria-selected': view.tab === id ? 'true' : 'false',
+				disabled: view.busy,
+				onClick: () => setTab(id),
+			}, t(id === 'trash' ? 'manage.tabTrash' : 'manage.tabSessions'))
 
-			const toggle = (sessionId, checked) => {
-				const next = new Set(selected)
-				if (checked === true) next.add(sessionId)
-				else next.delete(sessionId)
-				patch({ selected: [...next] })
+			let body = null
+			if (view.tab === 'trash') {
+				body = h(Fragment, null,
+					h('p', { className: 'dshpurge-muted' }, t('trash.count', { count: trash.length })),
+					trash.length === 0
+						? h('p', { className: 'dshpurge-empty' }, t('trash.empty'))
+						: h('ul', { className: 'dshpurge-list' }, trash.map((entry) => h(BatchTrashRow, {
+							key: entry.entryId, entry, busy: view.busy, onRestore: restoreEntry, onPurge: purgeEntry, t,
+						}))))
+			} else {
+				// A running session cannot be trashed — the Host refuses it — so
+				// select-all leaves those rows out instead of queueing failures.
+				const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)
+				body = h(Fragment, null,
+					h('div', { className: 'dshpurge-toolbar' },
+						h(PurgeButton, {
+							small: true,
+							disabled: view.busy || selectable.length === 0,
+							onClick: () => setSelection(selectable),
+						}, t('manage.selectAll')),
+						h(PurgeButton, {
+							small: true,
+							disabled: view.busy || selected.length === 0,
+							onClick: () => setSelection([]),
+						}, t('manage.selectNone')),
+						h('span', { className: 'dshpurge-muted' },
+							t('manage.count', { count: sessions.length, selected: selected.length }))),
+					sessions.length === 0
+						? h('p', { className: 'dshpurge-empty' }, t('manage.empty'))
+						: h('ul', { className: 'dshpurge-list' }, sessions.map((row) => h(BatchSessionRow, {
+							key: row.sessionId,
+							row,
+							title: pretty(row.sessionId),
+							checked: selected.includes(row.sessionId),
+							onToggle: toggleSelect,
+							t,
+						}))))
 			}
 
-			return h('div', { className: 'dshpurge-panel' },
-				h('h2', null, t('panel.title')),
-				h('p', { className: 'dshpurge-intro' }, t('panel.intro')),
+			const action = view.tab === 'trash'
+				? h(PurgeButton, {
+					danger: true,
+					disabled: view.busy || trash.length === 0,
+					onClick: emptyTrash,
+				}, t('trash.purgeAll'))
+				: h(PurgeButton, {
+					danger: true,
+					disabled: view.busy || selected.length === 0,
+					onClick: () => trashSelected(selected),
+				}, view.busy ? t('action.trashing') : t('action.trashSelected'))
 
-				// ---- sessions -------------------------------------------------
-				h('div', { className: 'dshpurge-card' },
-					h('h3', { className: 'dshpurge-card-title' }, t('list.title')),
-					h('div', { className: 'dshpurge-toolbar' },
-						h('input', {
-							className: 'dshpurge-input',
-							type: 'search',
-							value: view.search ?? '',
-							placeholder: t('filter.searchPlaceholder'),
-							'aria-label': t('filter.search'),
-							onChange: (event) => patch({ search: event.target.value }),
-						}),
-						h('select', {
-							className: 'dshpurge-select',
-							value: view.tag ?? '',
-							'aria-label': t('filter.tag'),
-							onChange: (event) => patch({ tag: event.target.value }),
-						},
-							h('option', { value: '' }, t('filter.tagAll')),
-							tagOptions.map((tag) => h('option', { key: tag, value: tag }, tag))),
-						h('select', {
-							className: 'dshpurge-select',
-							value: view.priority ?? '',
-							'aria-label': t('filter.priority'),
-							onChange: (event) => patch({ priority: event.target.value }),
-						},
-							h('option', { value: '' }, t('filter.priorityAll')),
-							PRIORITY_LABELS.map((key, index) => h('option', { key, value: String(index) }, t(key)))),
-						h('label', { className: 'dshpurge-check' },
-							h('input', {
-								type: 'checkbox',
-								checked: view.includeSubagents === true,
-								onChange: (event) => patch({ includeSubagents: event.target.checked }),
-							}),
-							t('filter.showSubagents')),
-						h('label', { className: 'dshpurge-check' },
-							h('input', {
-								type: 'checkbox',
-								checked: view.orphansOnly === true,
-								onChange: (event) => patch({ orphansOnly: event.target.checked }),
-							}),
-							t('filter.showOrphansOnly')),
-						h(PurgeButton, { disabled: busy, onClick: loadManager }, t('filter.refresh'))),
-					h('div', { className: 'dshpurge-toolbar' },
-						h(PurgeButton, {
-							disabled: busy || selectable.length === 0,
-							onClick: () => patch({ selected: selectable }),
-						}, t('action.selectAll')),
-						h(PurgeButton, {
-							disabled: selected.length === 0,
-							onClick: () => patch({ selected: [] }),
-						}, t('action.selectNone')),
-						h(PurgeButton, {
-							disabled: busy || orphans.length === 0,
-							onClick: () => patch({ selected: orphans }),
-						}, t('action.selectOrphans')),
-						h(PurgeButton, {
-							danger: true,
-							disabled: busy || selected.length === 0,
-							onClick: () => trashSelected(selected),
-						}, t('action.trashSelected'))),
-					h('p', { className: 'dshpurge-muted' }, t('list.count', { count: rows.length, selected: selected.length })),
-					view.result !== null && h('div', { className: 'dshpurge-status', role: 'status' },
-						h('div', null, t('action.result', { ok: view.result.ok, failed: view.result.failed })),
-						view.result.detail !== '' && h('div', { className: 'dshpurge-muted' },
-							t('action.resultDetail', { detail: view.result.detail }))),
-					view.phase === 'idle' || view.phase === 'loading'
-						? h('p', { className: 'dshpurge-empty' }, t('filter.loading'))
-						: rows.length === 0
-							? h('p', { className: 'dshpurge-empty' }, t('list.empty'))
-							: h('table', { className: 'dshpurge-table' },
-								h('thead', null, h('tr', null,
-									h('th', null, t('col.select')),
-									h('th', null, t('col.session')),
-									h('th', null, t('col.size')),
-									h('th', null, t('col.created')),
-									h('th', null, t('col.tags')),
-									h('th', null, t('col.actions')))),
-								h('tbody', null, rows.map((row) => h('tr', { key: row.sessionId },
-									h('td', null, h('input', {
-										type: 'checkbox',
-										checked: selected.includes(row.sessionId),
-										disabled: row.live === true,
-										title: row.live === true ? t('action.selectRunning') : undefined,
-										'aria-label': t('col.select'),
-										onChange: (event) => toggle(row.sessionId, event.target.checked),
-									})),
-									h('td', null,
-										h('div', { className: 'dshpurge-cell-title', title: titleOf(row.sessionId) }, titleOf(row.sessionId)),
-										h('div', { className: 'dshpurge-muted' }, row.cwd ?? row.sessionId),
-										h(SessionBadges, { row, t })),
-									h('td', null, formatBytes(row.sizeBytes)),
-									h('td', null, formatTime(row.createdAt)),
-									h('td', null, h(AnnotationEditor, {
-										sessionId: row.sessionId,
-										annotation: annotations[row.sessionId],
-										onSave: annotate,
-										t,
-									})),
-									h('td', null, h('div', { className: 'dshpurge-row-actions' },
-										h(PurgeButton, {
-											disabled: busy || row.live === true,
-											onClick: () => trashOne(row.sessionId),
-										}, t('menu.deleteSession'))))))))),
-
-				// ---- trash ----------------------------------------------------
-				h('div', { className: 'dshpurge-card' },
-					h('h3', { className: 'dshpurge-card-title' }, t('trash.title')),
-					trashRows.length === 0
-						? h('p', { className: 'dshpurge-empty' }, t('trash.empty'))
-						: h(Fragment, null,
-							h('p', { className: 'dshpurge-muted' }, t('trash.count', { count: trashRows.length })),
-							h('table', { className: 'dshpurge-table' },
-								h('thead', null, h('tr', null,
-									h('th', null, t('col.session')),
-									h('th', null, t('trash.trashedAt')),
-									h('th', null, t('trash.size')),
-									h('th', null, t('col.actions')))),
-								h('tbody', null, trashRows.map((entry) => h('tr', { key: entry.entryId },
-									h('td', null,
-										h('div', { className: 'dshpurge-cell-title', title: entry.title ?? entry.sessionId }, entry.title ?? entry.sessionId),
-										entry.hasSessionDir !== true && h('div', { className: 'dshpurge-muted' }, t('trash.missingMeta'))),
-									h('td', null, formatTime(entry.trashedAt)),
-									h('td', null, formatBytes(entry.sizeBytes)),
-									h('td', null, h('div', { className: 'dshpurge-row-actions' },
-										h(PurgeButton, { disabled: busy, onClick: () => restoreEntry(entry.entryId) }, t('trash.restore')),
-										h(PurgeButton, {
-											danger: true,
-											disabled: busy,
-											onClick: () => purgeEntry(entry.entryId),
-										}, t('trash.purge'))))))))),
-					h('div', { className: 'dshpurge-toolbar' },
-						h(PurgeButton, {
-							danger: true,
-							disabled: busy || trashRows.length === 0,
-							onClick: emptyTrash,
-						}, t('trash.purgeAll')))),
-
-				// ---- retention -------------------------------------------------
-				h('div', { className: 'dshpurge-card' },
-					h('h3', { className: 'dshpurge-card-title' }, t('settings.title')),
-					h(AutoCleanForm, {
-						days: data?.settings?.autoCleanDays ?? 0,
-						onSave: saveSettings,
-						onClean: cleanNow,
-						busy,
-						t,
-					})),
-
+			return h(PurgeModal, {
+				open: true,
+				wide: true,
+				onClose: closeManager,
+				closeLabel: t('close'),
+				title: t('manage.title'),
+				description: t('manage.description'),
+				footer: h(Fragment, null,
+					h(PurgeButton, { disabled: view.busy, onClick: closeManager }, t('close')),
+					action),
+			},
+				h('div', { className: 'dshpurge-tabs', role: 'tablist' }, tab('sessions'), tab('trash')),
+				view.phase === 'loading' && h('div', { className: 'dshpurge-status', role: 'status' }, t('manage.loading')),
 				view.error !== null && h('div', { className: 'dshpurge-error', role: 'alert' },
-					t('error.request', { message: view.error })))
+					t('error.request', { message: view.error })),
+				body,
+				view.result !== null && h('div', { className: 'dshpurge-status', role: 'status' },
+					t('action.result', { ok: view.result.ok, failed: view.result.failed }),
+					view.result.detail !== '' && h('div', null, t('action.resultDetail', { detail: view.result.detail }))))
 		}
 
 		// ---------------------------------------------------------------------
@@ -1031,43 +938,9 @@ window.__ModuleLoader__.load({
   color: var(--dshpurge-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
 }
-.dshpurge-panel {
-  display: flex; flex-direction: column; gap: 16px;
-  max-width: 720px; color: var(--dsw-alias-label-primary);
-}
-.dshpurge-panel > h2 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 600; }
-.dshpurge-intro { margin: 0; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
-.dshpurge-card {
-  display: flex; flex-direction: column; gap: 12px;
-  padding: 16px; border: 0.5px solid var(--dsw-alias-border-l2);
-  border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-}
-.dshpurge-card-title { margin: 0; font-size: 14px; line-height: 22px; font-weight: 600; }
+.dshpurge-modal-dialog-wide { width: min(520px, 100%); }
 .dshpurge-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.dshpurge-input, .dshpurge-select, .dshpurge-textarea {
-  box-sizing: border-box; min-height: 32px; padding: 5px 8px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 20px;
-}
-.dshpurge-input { flex: 1; min-width: 160px; }
-.dshpurge-textarea { width: 100%; min-height: 64px; resize: vertical; }
-.dshpurge-input:focus-visible, .dshpurge-select:focus-visible, .dshpurge-textarea:focus-visible {
-  outline: none; border-color: var(--dsw-alias-border-l4, var(--dsw-alias-border-l3));
-}
 .dshpurge-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
-.dshpurge-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.dshpurge-table th {
-  text-align: left; font-weight: 500; color: var(--dsw-alias-label-secondary);
-  padding: 6px 8px; border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-.dshpurge-table td {
-  padding: 6px 8px; vertical-align: top;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-.dshpurge-cell-title { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dshpurge-muted { color: var(--dsw-alias-label-secondary); }
 .dshpurge-badge {
   display: inline-block; margin-right: 4px; padding: 1px 6px;
@@ -1080,7 +953,33 @@ window.__ModuleLoader__.load({
 .dshpurge-row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .dshpurge-button-sm { height: 28px; padding: 0 10px; font-size: 12px; }
 .dshpurge-empty { margin: 0; font-size: 13px; color: var(--dsw-alias-label-secondary); }
-.dshpurge-taglist { display: flex; flex-wrap: wrap; gap: 4px; }
+.dshpurge-tabs {
+  display: flex; gap: 4px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
+}
+.dshpurge-tab {
+  box-sizing: border-box; height: 30px; padding: 0 10px; border: none;
+  border-bottom: 2px solid transparent; background: transparent; cursor: pointer;
+  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px;
+}
+.dshpurge-tab:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dshpurge-tab[aria-selected="true"] {
+  color: var(--dsw-alias-label-primary);
+  border-bottom-color: var(--dsw-alias-label-primary);
+}
+.dshpurge-tab:disabled { cursor: not-allowed; opacity: 0.4; }
+.dshpurge-list {
+  display: flex; flex-direction: column; gap: 2px;
+  max-height: 46vh; overflow-y: auto; margin: 0; padding: 0; list-style: none;
+}
+.dshpurge-list-row {
+  display: flex; align-items: center; gap: 8px;
+  padding: 6px 8px; border-radius: var(--dsw-radius-sm, 8px);
+}
+.dshpurge-list-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshpurge-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.dshpurge-row-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshpurge-row-sub { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 `
 
 		/** Dictionary for both shipped locales. */
@@ -1094,52 +993,28 @@ window.__ModuleLoader__.load({
 				'confirm.pending': '正在移动…',
 				'notice.title': '已经移到回收站，但这一行还在',
 				'notice.desc': '对话记录与工作区数据已经移出，可以随时从回收站恢复。',
-				'notice.detail': '这个会话当前还留在 DSH 进程的内存里：这个版本的存储没有提供驱逐接口，插件无法把它摘掉，所以这一行会一直列着，直到重启 DSH 才会消失。',
+				'notice.detail': '插件已经把对话记录移进回收站，但没能把这个会话从 DSH 进程的内存里摘掉，所以这一行还会继续列着，直到重启 DSH 才会消失。',
 				'notice.action': '知道了',
 				'cancel': '取消',
 				'close': '关闭',
-				'section.title': '会话管理',
-				'section.nav': '会话管理',
-				'panel.title': '会话管理',
-				'panel.intro': '批量清理会话、查看每个会话占用的大小、给会话打标签和备注，并管理回收站。这里的标签、备注与优先级只保存在插件自己的状态文件里，不会写进会话日志，因此不会出现在模型的上下文里。',
-				'filter.search': '搜索',
-				'filter.searchPlaceholder': '按标题、路径或会话 id 过滤',
-				'filter.tag': '标签',
-				'filter.tagAll': '全部标签',
-				'filter.priority': '优先级',
-				'filter.priorityAll': '全部优先级',
-				'filter.showSubagents': '包含子代理会话',
-				'filter.showOrphansOnly': '只看孤儿会话',
-				'filter.refresh': '刷新',
-				'filter.loading': '正在读取…',
-				'list.title': '会话',
-				'list.count': '共 {count} 个，已选 {selected} 个',
-				'list.empty': '没有符合条件的会话。',
-				'col.select': '选择',
-				'col.session': '会话',
-				'col.size': '占用',
-				'col.created': '创建时间',
-				'col.tags': '标签 / 备注 / 优先级',
-				'col.actions': '操作',
+				'manage.menu': '批量管理…',
+				'manage.title': '批量管理',
+				'manage.description': '勾选多个会话一起移到回收站，或者处理回收站里的会话。',
+				'manage.tabSessions': '会话',
+				'manage.tabTrash': '回收站',
+				'manage.selectAll': '全选',
+				'manage.selectNone': '取消全选',
+				'manage.count': '共 {count} 个，已选 {selected} 个',
+				'manage.empty': '没有可管理的会话。',
+				'manage.loading': '正在读取…',
+				'manage.noneSelected': '请先勾选至少一个会话。',
 				'row.orphan': '孤儿',
 				'row.live': '运行中',
 				'row.subagent': '子代理',
-				'tag.placeholder': '标签，用逗号分隔',
-				'tag.save': '保存',
-				'tag.saved': '已保存',
-				'note.placeholder': '备注（只存在插件状态里）',
-				'priority.none': '无',
-				'priority.low': '低',
-				'priority.normal': '中',
-				'priority.high': '高',
-				'action.selectAll': '全选',
-				'action.selectNone': '取消全选',
-				'action.selectOrphans': '选中全部孤儿',
 				'action.trashSelected': '把选中的移到回收站',
 				'action.trashing': '正在移动…',
 				'action.result': '成功 {ok} 个，失败 {failed} 个。',
 				'action.resultDetail': '失败：{detail}',
-				'action.selectRunning': '不能选择运行中的会话',
 				'trash.title': '回收站',
 				'trash.empty': '回收站是空的。',
 				'trash.count': '回收站里有 {count} 个会话。',
@@ -1150,10 +1025,6 @@ window.__ModuleLoader__.load({
 				'trash.trashedAt': '移入时间',
 				'trash.size': '占用',
 				'trash.missingMeta': '（缺少记录文件）',
-				'settings.title': '自动清理',
-				'settings.autoCleanDays': '回收站保留天数（0 = 不自动清理）',
-				'settings.save': '保存设置',
-				'settings.cleanNow': '立刻清理过期项',
 				'error.request': '请求失败：{message}',
 			},
 			en: {
@@ -1165,52 +1036,28 @@ window.__ModuleLoader__.load({
 				'confirm.pending': 'Moving…',
 				'notice.title': 'Moved to the trash, but the row is still there',
 				'notice.desc': 'The conversation log and workspace data have been moved out and can be restored from the trash.',
-				'notice.detail': 'This session is still held in the DSH process memory: this build of the store exposes no eviction API, so the plugin cannot detach it and the row will keep being listed until you restart DSH.',
+				'notice.detail': 'The plugin moved the conversation log into the trash but could not detach this session from the running DSH process, so the row keeps being listed until you restart DSH.',
 				'notice.action': 'Got it',
 				'cancel': 'Cancel',
 				'close': 'Close',
-				'section.title': 'Session manager',
-				'section.nav': 'Session manager',
-				'panel.title': 'Session manager',
-				'panel.intro': 'Clean up sessions in bulk, see how much space each one takes, tag and annotate them, and manage the trash. Tags, notes and priorities are stored in the plugin’s own state file — never in a session log — so they never reach a model’s context.',
-				'filter.search': 'Search',
-				'filter.searchPlaceholder': 'Filter by title, path or session id',
-				'filter.tag': 'Tag',
-				'filter.tagAll': 'All tags',
-				'filter.priority': 'Priority',
-				'filter.priorityAll': 'All priorities',
-				'filter.showSubagents': 'Include subagent sessions',
-				'filter.showOrphansOnly': 'Only orphans',
-				'filter.refresh': 'Refresh',
-				'filter.loading': 'Loading…',
-				'list.title': 'Sessions',
-				'list.count': '{count} total, {selected} selected',
-				'list.empty': 'No session matches these filters.',
-				'col.select': 'Select',
-				'col.session': 'Session',
-				'col.size': 'Size',
-				'col.created': 'Created',
-				'col.tags': 'Tags / note / priority',
-				'col.actions': 'Actions',
+				'manage.menu': 'Manage in bulk…',
+				'manage.title': 'Manage in bulk',
+				'manage.description': 'Tick several sessions to move them to the trash together, or deal with what is already in the trash.',
+				'manage.tabSessions': 'Sessions',
+				'manage.tabTrash': 'Trash',
+				'manage.selectAll': 'Select all',
+				'manage.selectNone': 'Clear selection',
+				'manage.count': '{count} total, {selected} selected',
+				'manage.empty': 'There is nothing to manage.',
+				'manage.loading': 'Loading…',
+				'manage.noneSelected': 'Tick at least one session first.',
 				'row.orphan': 'Orphan',
 				'row.live': 'Running',
 				'row.subagent': 'Subagent',
-				'tag.placeholder': 'Tags, comma separated',
-				'tag.save': 'Save',
-				'tag.saved': 'Saved',
-				'note.placeholder': 'Note (plugin state only)',
-				'priority.none': 'None',
-				'priority.low': 'Low',
-				'priority.normal': 'Normal',
-				'priority.high': 'High',
-				'action.selectAll': 'Select all',
-				'action.selectNone': 'Clear selection',
-				'action.selectOrphans': 'Select all orphans',
 				'action.trashSelected': 'Move selected to trash',
 				'action.trashing': 'Moving…',
 				'action.result': '{ok} succeeded, {failed} failed.',
 				'action.resultDetail': 'Failed: {detail}',
-				'action.selectRunning': 'A running session cannot be selected',
 				'trash.title': 'Trash',
 				'trash.empty': 'The trash is empty.',
 				'trash.count': '{count} session(s) in the trash.',
@@ -1221,10 +1068,6 @@ window.__ModuleLoader__.load({
 				'trash.trashedAt': 'Trashed at',
 				'trash.size': 'Size',
 				'trash.missingMeta': ' (manifest missing)',
-				'settings.title': 'Automatic cleanup',
-				'settings.autoCleanDays': 'Keep trashed sessions for (days; 0 = never)',
-				'settings.save': 'Save settings',
-				'settings.cleanNow': 'Clean expired now',
 				'error.request': 'Request failed: {message}',
 			},
 		}
@@ -1456,7 +1299,7 @@ window.__ModuleLoader__.load({
 			apply(ctx) {
 				const requestStore = createStore(null)
 				const noticeStore = createStore(null)
-				const managerStore = createManagerStore()
+				const managerStore = createBatchStore()
 
 				ctx.effect(() => {
 					const existing = document.querySelector('style[data-dsh-purge]')
@@ -1470,8 +1313,10 @@ window.__ModuleLoader__.load({
 
 				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-purge: dictionaries')
 
+				const t = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : (key) => key
+
 				/**
-				 * Read one field out of the manager store without losing the rest.
+				 * Read one field out of the batch store without losing the rest.
 				 *
 				 * @param patch - the fields to change.
 				 */
@@ -1480,11 +1325,11 @@ window.__ModuleLoader__.load({
 				}
 
 				/**
-				 * Pull everything the page shows from the Host.
+				 * Pull everything the dialog shows from the Host.
 				 *
-				 * A failure is kept as text on the page rather than thrown: the
-				 * panel is a long-lived seat, and an exception here would leave
-				 * the user with an empty page and no reason for it.
+				 * A failure is kept as text in the dialog rather than thrown: the
+				 * dialog keeps its shape, and the user gets the Host's own reason
+				 * instead of an empty list.
 				 */
 				const loadManager = async () => {
 					patchManager({ phase: 'loading', error: null })
@@ -1494,8 +1339,6 @@ window.__ModuleLoader__.load({
 							phase: 'ready',
 							data: {
 								sessions: payload.sessions ?? [],
-								annotations: payload.annotations ?? {},
-								settings: payload.settings ?? {},
 								trash: payload.trash ?? [],
 							},
 							// A row that left the list must not stay selected, or the
@@ -1528,24 +1371,42 @@ window.__ModuleLoader__.load({
 					}
 				}
 
-				const annotate = (sessionId, fields) => guarded(async () => {
-					await requestAction('annotate', { sessionId, ...fields })
-					await loadManager()
-				})
+				/**
+				 * Open the dialog and start loading it.
+				 *
+				 * Opening first and loading second is deliberate: the dialog shows
+				 * its own loading state, so the menu closes immediately instead of
+				 * hanging on a Host round trip.
+				 */
+				const openManager = () => {
+					patchManager({ open: true, tab: 'sessions', result: null })
+					return loadManager()
+				}
 
-				const trashOne = (sessionId) => guarded(async () => {
-					await requestPurge(sessionId)
-					patchManager({ result: { ok: 1, failed: 0, detail: '' } })
-					await loadManager()
-					const sessions = ctx.get('sessions')
-					await sessions?.handleSessionRemoved?.(sessionId)
-					await sessions?.refresh?.()
-				})
+				const closeManager = () => {
+					patchManager({ open: false })
+				}
+
+				const setTab = (tab) => {
+					patchManager({ tab, result: null })
+				}
+
+				const toggleSelect = (sessionId) => {
+					const selected = managerStore.getSnapshot().selected
+					const next = selected.includes(sessionId)
+						? selected.filter((id) => id !== sessionId)
+						: [...selected, sessionId]
+					patchManager({ selected: next, result: null })
+				}
+
+				const setSelection = (sessionIds) => {
+					patchManager({ selected: Array.isArray(sessionIds) ? [...sessionIds] : [], result: null })
+				}
 
 				const trashSelected = (sessionIds) => guarded(async () => {
 					const payload = await requestAction('deleteMany', { sessionIds })
 					// The Host trashes what it can and reports the rest per row, so
-					// the page must show both numbers instead of a bare failure.
+					// the dialog must show both numbers instead of a bare failure.
 					const failed = (payload.results ?? []).filter((row) => row.ok !== true)
 					patchManager({
 						selected: [],
@@ -1570,24 +1431,14 @@ window.__ModuleLoader__.load({
 				})
 
 				const purgeEntry = (entryId) => guarded(async () => {
-					if (!confirmOnPage(ctx.locale.bind(NS)('trash.purgeConfirm'))) return
+					if (!confirmOnPage(t('trash.purgeConfirm'))) return
 					await requestAction('purgeTrash', { entryId })
 					await loadManager()
 				})
 
 				const emptyTrash = () => guarded(async () => {
-					if (!confirmOnPage(ctx.locale.bind(NS)('trash.purgeConfirm'))) return
+					if (!confirmOnPage(t('trash.purgeConfirm'))) return
 					await requestAction('emptyTrash', {})
-					await loadManager()
-				})
-
-				const saveSettings = (days) => guarded(async () => {
-					await requestAction('settings', { autoCleanDays: days })
-					await loadManager()
-				})
-
-				const cleanNow = () => guarded(async () => {
-					await requestAction('cleanTrash', {})
 					await loadManager()
 				})
 
@@ -1609,8 +1460,20 @@ window.__ModuleLoader__.load({
 					}),
 				}, PurgeMenuItem))
 
-				// The dialog: a separate entry, because the row unmounts with
-				// the menu and `shell.overlay` receives no owner props.
+				// The second menu row: bulk management. It gets its own
+				// registration, not a second button in the row above, because the
+				// menu's keyboard walk reads `button[role="menuitem"]` per row.
+				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+					name: 'sidebar.workspaces.session.menu.item',
+					id: 'dsh-purge.manage',
+					// Between the archive row (400) and our own delete row (500).
+					order: 450,
+					locale: NS,
+					inject: () => ({ openManager }),
+				}, PurgeManageMenuItem))
+
+				// The dialogs: separate entries, because a menu row unmounts with
+				// its menu and `shell.overlay` receives no owner props.
 				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
 					name: 'shell.overlay',
 					id: 'dsh-purge.confirm',
@@ -1622,30 +1485,23 @@ window.__ModuleLoader__.load({
 					}),
 				}, DeleteConfirmDialog))
 
-				// The settings page. A fresh id sits beside the shipped pages
-				// rather than replacing one, and the shell mounts it only while
-				// it is the selected section.
-				const t = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : (key) => key
-				ctx.slots.inject('settings.section', () => ctx.slots.register({
-					name: 'settings.section',
-					id: SECTION_ID,
-					// After every shipped page (the last is 20).
-					order: 900,
-					label: () => t('section.nav'),
+				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+					name: 'shell.overlay',
+					id: 'dsh-purge.manage',
 					locale: NS,
 					inject: () => ({
-						managerStore,
-						loadManager,
-						annotate,
-						trashOne,
+						store: managerStore,
+						openManager,
+						closeManager,
+						setTab,
+						toggleSelect,
+						setSelection,
 						trashSelected,
 						restoreEntry,
 						purgeEntry,
 						emptyTrash,
-						saveSettings,
-						cleanNow,
 					}),
-				}, SessionManagerPanel))
+				}, BatchManagerDialog))
 			},
 		}
 	},

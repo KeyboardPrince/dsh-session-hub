@@ -2,7 +2,7 @@
   "name": "@local/dsh-purge",
   "version": "1.0.0",
   "private": true,
-  "description": "Move DSH conversations to a recoverable trash from the session row menu, with batch delete, tags, notes, priorities and byte sizes on a settings page",
+  "description": "Move DSH conversations to a recoverable trash from the session row menu, with a bulk management dialog for batch moves, restore, purge and byte sizes",
   "type": "module",
   "icon": "./icon.svg",
   "exports": {

@@ -1,15 +1,15 @@
 # dsh-purge
 
-一个 DeepSeek Harness（DSH）插件：**把会话移进回收站**，并提供一个管理它们的设置页。
+一个 DeepSeek Harness（DSH）插件：**把会话移进回收站**，并提供一个批量管理它们的地方。
 
 - 会话行 → 菜单最下方（`order: 500`，在官方 `archive` 400 之后）新增「移到回收站」
 - 点击后弹出二次确认弹窗，确认后日志目录与投影缓存被**移动**进回收站
-- 设置 → **会话管理**（`settings.section` 槽位，`id: dsh-purge-sessions`，`order: 900`）
-  - 批量清理、回收站恢复、每个会话的占用大小
-  - 搜索、标签、备注、优先级
-  - 删除父会话时连带清理的子代理孤儿
+- 同一菜单里（`order: 450`）新增「批量管理…」，打开一个弹窗：
+  - **会话**页签：逐个勾选多个会话，一次移进回收站；每行显示标题、工作目录、占用大小
+  - **回收站**页签：恢复、彻底删除、清空
+  - 删除父会话时连带清理的子代理孤儿也在列表里
 
-删除是可恢复的：**彻底删除只发生在回收站视图里**，那一处才有「彻底删除」按钮和它自己的确认弹窗。
+删除是可恢复的：**彻底删除只发生在「批量管理 → 回收站」里**，那一处才有「彻底删除」按钮和它自己的确认弹窗。
 
 ## 为什么需要插件来做文件系统删除
 
@@ -128,7 +128,7 @@ dispose 时的 flush 重新创建成一个**空洞的目录**，而回收站里�
 上一版恰好反着做：它**保留**归档成员资格并把它当成隐藏手段，于是行在归档视图里活着——
 这就是"点击删除归档也没用"。
 
-### 子代理：行菜单拒绝，级联清理，设置页能查
+### 子代理：行菜单拒绝，级联清理，批量管理能查
 
 这三件事不矛盾，是三件不同的事。
 
@@ -153,8 +153,9 @@ header 读不出来时照常删除，存储故障绝不会变成误拦。
 parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能看见孤儿的视角。然后每个子会话走同一个
 `trashSession()`；**单个子会话失败只记录，父会话的删除照常完成**。
 
-**设置页能看见它们。** 侧边栏不渲染子代理行，所以那些行在 UI 里根本无从清理；设置页的列表走的是
-宿主 API，不受渲染过滤器约束。孤儿行带徽章，也有「只看孤儿会话」的过滤器和「选中全部孤儿」按钮。
+**批量管理弹窗能看见它们。** 侧边栏不渲染子代理行，所以那些行在 UI 里根本无从清理；弹窗的列表走的是
+宿主 API，不受渲染过滤器约束。孤儿行带「孤儿」徽章（判定键是宿主算出的 `orphan` 标志，**不是**
+`origin === 'subagent'`——父会话还在的子代理不是孤儿），所以能在弹窗里勾选清理。
 
 ### 三个曾经被写错、现已纠正的结论
 
@@ -192,8 +193,8 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 ## 安全设计
 
 - **可恢复**：删除 = 移进回收站。日志目录与投影缓存被**移动**到 `<DSH_HOME>\.dsh-purge-trash\`，
-  恢复按钮把它们按 `meta.json` 记的原始绝对路径移回。彻底删除只发生在回收站视图里，那一处有自己的
-  确认弹窗；行菜单上的那个操作不会销毁任何东西。
+  恢复按钮把它们按 `meta.json` 记的原始绝对路径移回。彻底删除只发生在「批量管理 → 回收站」里，
+  那一处有自己的确认弹窗；行菜单上的那个操作不会销毁任何东西。
 - **拒绝子代理会话**（含每个侧边对话 Side Chat 线程）：宿主端硬拒绝，返回 `409 subagent-session`
   并带上父会话 id。侧边栏对 `origin === "subagent"` 的行永不渲染，所以菜单到不了它们上面；但路由
   可达，**只在 UI 里做的防线不算防线**。单独删掉一个侧边对话会让 better-sidebar 的标签页变成永远
@@ -202,8 +203,8 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
   （**父会话**删除时会级联清理它自己的子会话，见上文「子代理」一节；那条路径不经过这个拒绝。）
 - **拒绝运行中的会话**：用 harness 自己的准入水闸 `workspace/session-activity` 判定（运行中的回合、
   后台任务、子代理、定时提醒），回退到 `agents.get(id).status === 'running'`。删运行中的会话会让
-  下一个写入批次**静默复活**日志，因此硬拒绝并返回 409。设置页的列表把运行中的行标出来，
-  「选中全部」会**跳过**它们——批量请求里一条 409 不该让整批半途而废，但也更不该先把用户引到那里。
+  下一个写入批次**静默复活**日志，因此硬拒绝并返回 409。批量管理弹窗把运行中的行标出来，
+  「全选」会**跳过**它们——批量请求里一条 409 不该让整批半途而废，但也更不该先把用户引到那里。
 - **驱逐宿主内存里的会话**：删除前先 `flush`，再经 `SessionStore.liveEntryFor` +
   `detachEntered` 把会话移出宿主内存。`detachEntered` 是全代码库唯一的 `store.delete` 点，并会
   自动发出 `session/disposed`，所以浏览器是通过 harness 自己的通路被告知的。不驱逐的话，目录并集
@@ -220,6 +221,8 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
   `'..'` 与 `'.'`（`'../../evil'` 在 `isSessionId` 就被挡下，断言它其实测的是另一道闸）。
 - **标签/备注/优先级不写进会话日志**：它们存在 `<DSH_HOME>\.dsh-purge\state.json`。写进日志会让
   模型在下一轮读到，从而改变对话本身的含义——那是 UI 状态，不是对话内容。
+  **注意：这套宿主 API（`annotate` / `settings` / `cleanTrash`）现在没有界面调用方**——上一版的
+  「会话管理」设置页被删掉了，宿主端点还在。要么删掉它们，要么给它们一个新的入口。
 
 ## 结构
 
@@ -227,7 +230,7 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 package.json        清单：dsh.bundle.patch + dsh.client
 cordis.patch.yml    插入宿主行
 index.js            宿主半：回收站引擎 + 级联清理 + /api 路由（1322 行）
-client.js           客户端半：菜单行 + 确认弹窗 + 设置页「会话管理」（1652 行，plain JS，无构建步骤）
+client.js           客户端半：两行菜单项 + 确认弹窗 + 批量管理弹窗（1508 行，plain JS，无构建步骤）
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
 test/               十个自测套件 + 两个工具模块（guard.mjs 护栏、read-shipped.mjs 直读 asar）
@@ -235,20 +238,25 @@ test/               十个自测套件 + 两个工具模块（guard.mjs 护栏�
 ```
 
 客户端半是**纯 JavaScript、无需构建**：宿主直接原样把 `client.js` 发给浏览器。它不 import 任何
-Harness 客户端包——菜单行、弹窗与设置页的标记与 CSS 都是从官方 primitives 复刻的，类名改到
+Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 primitives 复刻的，类名改到
 `dshpurge-` 前缀，颜色只用 `--dsw-alias-*` 主题令牌。
 
-设置页注册在 `settings.section` 槽位上（`id: 'dsh-purge-sessions'`，`order: 900`，`replaceRisk`
-是 `none`），所以它与官方各页**并排**出现，不遮挡也不替换任何一个。外壳负责弹层、导航与滚动容器，
-插件只提供内容列（`max-width: 720px`）。`label` 用的是 thunk 形式 `() => t('section.nav')`，
-所以切换语言时导航项跟着变，不需要重新注册。
+界面一共四件东西，都注册在官方槽位上：会话行菜单里的两行（`sidebar.workspaces.session.menu.item`，
+`dsh-purge.manage` order 450、`dsh-purge.delete` order 500，排在官方 `archive` 400 之后，
+`replaceRisk` 是 `none`），以及 `shell.overlay` 里的两个弹窗（`dsh-purge.confirm` 与
+`dsh-purge.manage`）。**弹窗必须注册在 `shell.overlay` 而不是菜单行里面**：菜单行随菜单卸载，
+把弹窗挂在它下面会让弹窗在菜单关闭的同一刻消失。所以打开弹窗的请求放在插件自己的 store 里，
+由菜单行的 `onSelect` 写进去，弹窗再从 store 读——请求因此比那一行活得久。
+
+弹窗靠 `shell.overlay` 的 standardProps 拿到 `useSessions`，用它把宿主返回的行与客户端 catalog
+按 id 关联出标题。
 
 ## 数据来源的两个坑
 
 1. **会话标题不在会话日志里。** 解压真实的 `session.v4.jsonl.zstd` 第一行，键只有
    `type, version, id, createdAt, cwd, isSeeded, delegationDepth, agentPreset`（subagent 另有
    `parentSession, origin`）。**没有 title 字段。** 标题是客户端从日志事件折出来的，只存在于
-   `sessions.list.byId[id].displayTitle`。所以设置页按 id 把宿主返回的行与客户端 catalog 关联，
+   `sessions.list.byId[id].displayTitle`。所以弹窗按 id 把宿主返回的行与客户端 catalog 关联，
    取 catalog 的标题，取不到就退回显示 id。
 2. **占用大小是单个物理日志文件的大小。** `sessionPersistence.list()` 的快照带 `sizeBytes`
    （`stat(sourcePath, {bigint:true}).size`），现成可用。但它是**一个文件的字节数**——不含投影缓存，
@@ -260,32 +268,28 @@ Harness 客户端包——菜单行、弹窗与设置页的标记与 CSS 都是�
 `client.js` 的**渲染描述符树**（桩 React + 桩 fetch）与宿主的**真实文件系统**，不是真实的 DSH
 界面。所以下面这些是**经过测试但从未被真人点过**的：
 
-- 设置页「会话管理」在真实外壳里的**版式**：它注册在 `settings.section`（`replaceRisk: none`，
-  所以逻辑上只可能并排出现、不会替换任何官方页），但外壳的滚动容器、800px 面板宽度、padding
-  与我们的 `max-width: 720px` 内容列放在一起**好不好看，没有人看过**。
-- **导航项的位置与文案**：`order: 900` 让它在所有官方页之后（官方最后一个 `agent-presets` 是 20），
-  `label` 是 `() => t('section.nav')`，按 shipped 源码会在语言切换时跟着变——逻辑如此，但
-  「设置里真的多出这一页、点得进去」没有人亲眼确认。
-- 菜单项的**视觉位置**：`order: 500` 排在官方 `archive`（400）之后，按 shell 的排序规则应该是最
-  下面一项；它在真实菜单里的间距、分隔线与危险色**没有人看过**。
+- **两行菜单项的位置与文案**：`dsh-purge.manage`（order 450）与 `dsh-purge.delete`（order 500）
+  都排在官方 `archive`（400）之后，按 shell 的排序规则应该是菜单最下面两项；它们在真实菜单里的
+  间距、分隔线（只有「移到回收站」那行带 `separatorBefore`）与危险色**没有人看过**。
+- **批量管理弹窗在真实外壳里的版式**：列表是单列两行（标题 / `工作目录 · 大小`），`max-height: 46vh`
+  时开始内滚；`.dshpurge-modal-dialog-wide` 把宽度从 380px 放宽到 520px。**放不放得下、好不好看，
+  没有人看过**——上一版的设置页就是因为把编辑器塞进表格单元格而版式崩坏的。
 - 弹窗的**焦点环、Escape 层级、Tab 陷阱**：有实现也有单测（`useModalLayer`），但真实浏览器里的
   手感没有人验证过。
-- 图表/徽章在长列表里的**换行与截断**（`.dshpurge-cell-title` 是 `max-width: 260px`）。
 
 **已经由真实文件系统验证过的**是另一侧：`e2e-real-home.mjs` 在真实 `DSH_HOME` 里建一个发明的
 会话、真的把它移进回收站、真的恢复回来、再真的删掉，并逐字节比对其余真实会话没被碰过。宿主侧的
 行为是实测的，客户端侧的**呈现**不是。
 
-如果你愿意试一次：**重启 DSH**（客户端半改动要刷新页面，宿主半改动必须重启），然后看三处——
-会话行菜单最下面那项、点它的确认弹窗、设置里新增的那一页。任何一处不对，把看到的现象告诉我，
-我按根因改。
+如果你愿意试一次：**重启 DSH**（客户端半改动要刷新页面，宿主半改动必须重启），然后看两处——
+会话行菜单最下面那两项、点「批量管理…」打开的弹窗。任何一处不对，把看到的现象告诉我，我按根因改。
 
 ## 测试
 
 ```powershell
 node test/guard-check.mjs                 # 自测护栏本身，9 项
 node test/host-selftest.mjs               # 假 DSH_HOME：回收站、级联、管理 API、批量、注释，85 项
-node test/client-selftest.mjs             # 桩 React 驱动：菜单、弹窗、设置页，92 项
+node test/client-selftest.mjs             # 桩 React 驱动：菜单、两个弹窗，83 项
 node test/path-resolution-check.mjs       # 对真实磁盘验证路径推导，10 项
 node test/e2e-real-home.mjs               # 对真实 home 跑真代码（含存放与恢复），28 项
 node test/service-contract-check.mjs      # 对 asar 里的真源校验契约，33 项
@@ -295,20 +299,21 @@ node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序，30 项
 node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 项
 ```
 
-共 **327 项**。`service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`
+共 **316 项**。`service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`
 读真源码**——它断言的全是本插件不拥有的代码（哪个服务发布哪个方法、可见性过滤器拿归档 id 怎么办、
 会话从哪里离开宿主 store）。早期版本读的是临时目录里的解包副本，临时目录一清测试就挂，那是个和被测
 代码无关的脆弱点，已消除。
 
 每个回归套件都做过**变红验证**——把旧实现或错误实现放回去，确认它真的抓得住这个 bug，而不是碰巧通过。
-表中数字全部是实测的，且可一次复现：`node .scratch/redverify-all.mjs`（37 个变异，注入 → 跑 →
-还原 → 再跑，末行 `caught=37 missed=0`）与 `node .scratch/redverify-extra.mjs`（表头那几条收尾类
-变异）。判定是**每个变异单独注入**时做的；一次注入多个变异会互相掩盖，所以不能合并跑。
+表中的每个数字都是实测的，可以一次复现：`node .scratch/redverify-all.mjs`（35 个变异）与
+`node .scratch/redverify-extra.mjs`（4 个），各自做「注入 → 跑 → 还原 → 再跑」，末行分别打印
+`caught=35 missed=0` 与 `caught=4 missed=0`。判定是**每个变异单独注入**时做的；一次注入多个变异会
+互相掩盖，所以不能合并跑。
 
-这张表由 `.scratch/redverify-all.mjs` 一次跑出来（每个变异单独注入、跑受影响套件、还原、再跑一次
-对比；`caught=37 missed=0`），不是逐个手工记的。**注入得分 → 还原得分**：
+**注入得分 → 还原得分**（只列真正抓到该变异的套件；同一变异下得分没变的套件不列，否则一行
+`10/10 → 10/10` 会让人以为那里也有覆盖）：
 
-| 变异（把什么放回去） | 受影响套件 | 注入后 | 还原后 |
+| 变异（把什么放回去） | 抓到它的套件 | 注入后 | 还原后 |
 |---|---|---|---|
 | 不驱逐活会话，只删文件 | `host-catalog-union-check.mjs` | 20/30 | 30/30 |
 | 　同上 | `host-selftest.mjs` | 80/85 | 85/85 |
@@ -316,7 +321,6 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 | 　同上 | `host-selftest.mjs` | 82/85 | 85/85 |
 | 保留归档成员资格（把归档当隐藏手段） | `host-selftest.mjs` | 83/85 | 85/85 |
 | 　同上 | `host-catalog-union-check.mjs` | 29/30 | 30/30 |
-| 宿主删除路径上又调 `registry.archiveSession` | `service-contract-check.mjs` | 32/33 | 33/33 |
 | `isLive` 只查 `agents` | `host-catalog-union-check.mjs` | 29/30 | 30/30 |
 | 　同上 | `host-selftest.mjs` | 84/85 | 85/85 |
 | 去掉 subagent 拒绝（路由可直接删子会话） | `host-selftest.mjs` | 81/85 | 85/85 |
@@ -331,40 +335,41 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 | 保留期清理忽略时间窗口 | `host-selftest.mjs` | 84/85 | 85/85 |
 | 孤儿判定过度标记（凡 subagent 皆孤儿） | `host-selftest.mjs` | 84/85 | 85/85 |
 | 客户端收尾又去 `archiveSession`（上一版的真实回归） | `delete-visibility-check.mjs` | 12/14 | 14/14 |
+| 不看目录成员资格，无条件报成功 | `settle-check.mjs` | 10/16 | 16/16 |
+| 行没消失却不给任何提示（通知不弹） | `client-selftest.mjs` | 80/83 | 83/83 |
+| 批量之后不清空选中 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 批量删除不 settle 那些行 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 设置页又回来了（复活已删页面的回归） | `client-selftest.mjs` | 崩溃（2 项 FAIL） | 83/83 |
+| 管理请求打到删除路由 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 弹窗吞掉宿主拒绝（不显示错误） | `client-selftest.mjs` | 崩溃 | 83/83 |
+| 占用大小不渲染字节数 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 孤儿徽章打在每一行子代理上 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 运行中徽章打在每一行上 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 回收站行丢掉「恢复」按钮 | `client-selftest.mjs` | 80/83 | 83/83 |
+| 每行标题都回退成 id（`displayTitle` 被忽略） | `client-selftest.mjs` | 79/83 | 83/83 |
+| 行副标题不渲染工作目录 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 全选只提交一行 | `client-selftest.mjs` | 81/83 | 83/83 |
+| 全选把运行中的行也选上（必然失败） | `client-selftest.mjs` | 81/83 | 83/83 |
+| 勾选一行不进选中集合 | `client-selftest.mjs` | 81/83 | 83/83 |
+| 回收站页签渲染成会话列表 | `client-selftest.mjs` | 75/83 | 83/83 |
+| 清空回收站按钮接到批量删除上 | `client-selftest.mjs` | 81/83 | 83/83 |
+| 彻底删除不问确认 | `client-selftest.mjs` | 81/83 | 83/83 |
+| 清空回收站不问确认 | `client-selftest.mjs` | 82/83 | 83/83 |
+| 改回先归档（把归档当隐藏手段） | `service-contract-check.mjs` | 32/33 | 33/33 |
+| 宿主删除路径上又调 `registry.archiveSession` | `service-contract-check.mjs` | 32/33 | 33/33 |
 | 收尾完全不动目录（不拉取） | `catalog-refresh-check.mjs` | 6/10 | 10/10 |
 | 　同上 | `delete-visibility-check.mjs` | 12/14 | 14/14 |
 | 收尾不发移除中继 | `catalog-refresh-check.mjs` | 9/10 | 10/10 |
-| 不看目录成员资格，无条件报成功 | `settle-check.mjs` | 10/16 | 16/16 |
-| 行没消失却不给任何提示（通知不弹） | `client-selftest.mjs` | 89/92 | 92/92 |
-| 单行删除不 settle 那一行 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 批量删除不 settle 那些行 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 设置页根本没注册 | `client-selftest.mjs` | 崩溃（5 项 FAIL） | 92/92 |
-| 管理请求打到删除路由 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 页面吞掉宿主拒绝（不显示错误） | `client-selftest.mjs` | 崩溃 | 92/92 |
-| 子代理行默认就显示 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 全选只提交一行 | `client-selftest.mjs` | 90/92 | 92/92 |
-| 占用大小列不渲染字节数 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 孤儿徽章打在每一行子代理上 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 运行中徽章打在每一行上 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 回收站表丢掉「恢复」按钮 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 注释编辑从不发请求 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 搜索完全不匹配 | `client-selftest.mjs` | 88/92 | 92/92 |
-| 搜索只匹配标题（路径与 id 被忽略） | `client-selftest.mjs` | 91/92 | 92/92 |
-| 搜索不匹配标题 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 保留期字段不从宿主读 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 保留期输入框忽略已存的值 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 标签下拉被忽略 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 「只看孤儿」被忽略 | `client-selftest.mjs` | 91/92 | 92/92 |
-| 彻底删除不问确认 | `client-selftest.mjs` | 90/92 | 92/92 |
 
 有两种**断言自己的毛病**曾经让上面几行漏网，值得单独记（这两种毛病本身比任何一个 bug 都更该记住）：
 
-- **只断言「控件在」而不断言「行为发生」**。搜索框、标签下拉、孤儿复选框原先只被断言渲染出来了，
-  于是「控件在但完整忽略自己的值」这种实现照样全绿——**控件在≠控件有用**。现在每个过滤器都断言它
-  真的窄化了行集合（填入一个只有某行才匹配的值，再断言别的行不在结果里）。
-- **断言的对象恰好也是变异会保留的对象**。孤儿徽章原先只被断言「出现了」，而夹具里唯一的子代理
-  恰好就是孤儿，于是「凡 subagent 皆孤儿」也一样过。修法是加一个**父仍在的子代理**作对照
-  （`host-selftest.mjs` 的 `S6`）。
+- **只断言「控件在」而不断言「行为发生」**。这一条在删除设置页时又犯了一次：`row subtitle` 断言原先
+  写的是 `text.includes('C:/work')`，而 `text` 是整棵渲染树的 JSON——它同时也含未渲染的行对象本身，
+  而后对象里就带着 `cwd`，所以**即使副标题一行都不渲染，断言照样全绿**。现在改为按
+  `className === 'dshpurge-row-sub'` 取出**已渲染的节点**再断言（标题回退那条同理）。
+- **断言的对象恰好也是变异会保留的对象**。孤儿徽章原先只被断言「出现了」，而弹窗夹具里唯一的子代理
+  行恰好就是孤儿，于是「凡 subagent 皆孤儿」也一样过。修法是加一个**父仍在的子代理**作对照
+  （`client-selftest.mjs` 夹具里的 `session-child`，父是 `session-test`）。
 
 还有一条**必须诚实说明**：`path-resolution-check.mjs` 对这个变异**不敏感**（回收站放进
 `sessions/` 之内，它仍是 10/10）。它检查的是真实磁盘上路径推导的对错，不检查回收站放在哪。
@@ -398,18 +403,22 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 | 删除语义 | **移入回收站**（可恢复） | 永久 `rm -rf` | 永久 `rm` | `rename` 进回收站（有 `TRASH_LIMIT = 10`，最旧自动清除） |
 | 撤销 | 回收站恢复 + 原路移回 | **无** | **无** | 有（限 10 条） |
 | 批量删除 | 有（串行、逐条报错、失败不中断整批） | **无**（只支持单会话） | 有（id 去重、上限 200、逐条 success/skipped/failed） | 有 |
-| 占用大小 | **有**（`sizeBytes`，单一物理日志文件） | **无** | **无**（host/client 都没有 `sizeBytes`） | **无** |
-| 搜索 | 有（标题 / 路径 / 会话 id） | **无** | 有（标题/id/备注/标签，**从不读聊天记录**） | **无**（130KB client 里 `search` 零命中） |
-| 标签 / 备注 / 优先级 | 有（标签≤32 个、备注≤4000 字、优先级） | **无** | 有（标签≤20×32 字、备注 2000 字、优先级 1–5、收藏、稍后复审） | **无** |
-| 孤儿 subagent 清理 | **级联 + 可见 + 可筛**（`listDescendants` 回退到 header 图 BFS） | **无**（零 `subagent`/`origin`/`parentSession` 引用） | **主动排除**（列表过滤 `origin !== 'subagent'`，删除 `subagent-skip`）→ 孤儿永远清不掉 | 可逐个清理孤儿，**不级联** |
+| 占用大小 | **有**（`sizeBytes`，弹窗每行都显示） | **无** | **无**（host/client 都没有 `sizeBytes`） | **无** |
+| 搜索 | **无界面**（宿主有 `annotate`/`list` API，但上一版的设置页被删了） | **无** | 有（标题/id/备注/标签，**从不读聊天记录**） | **无**（130KB client 里 `search` 零命中） |
+| 标签 / 备注 / 优先级 | **无界面**（宿主 API 与 `state.json` 都还在，只是没有入口了） | **无** | 有（标签≤20×32 字、备注 2000 字、优先级 1–5、收藏、稍后复审） | **无** |
+| 孤儿 subagent 清理 | **级联 + 可见**（`listDescendants` 回退到 header 图 BFS，孤儿带徽章） | **无**（零 `subagent`/`origin`/`parentSession` 引用） | **主动排除**（列表过滤 `origin !== 'subagent'`，删除 `subagent-skip`）→ 孤儿永远清不掉 | 可逐个清理孤儿，**不级联** |
 | 投影缓存处理 | **一起搬走并恢复** | 不涉及 | 不涉及 | **无**（grep `projcache`/`projection` 只剩一句 type-only 注释） |
-| 界面位置 | 会话行菜单项（slot）+ 设置页（`settings.section`） | 会话行菜单项——**用 MutationObserver 按标题文本注入 DOM，不是 slot 注册** | 会话头部 + 侧边栏底部面板 + Plugins 设置项（**无 `settings.section` 页**） | 头部 + `settings.section`（id `dsh-delete-session`，order 60）+ stats/pause/continue/fork |
+| 界面位置 | 会话行菜单**两行**（slot，order 450/500）：移到回收站 + 批量管理弹窗 | 会话行菜单项——**用 MutationObserver 按标题文本注入 DOM，不是 slot 注册** | 会话头部 + 侧边栏底部面板 + Plugins 设置项（**无 `settings.section` 页**） | 头部 + `settings.section`（id `dsh-delete-session`，order 60）+ stats/pause/continue/fork |
 | 构建步骤 | **无**（纯 JS `client.js`） | 无 | 无 | **有**（`pnpm build` = `tsdown && tsc`，`lib/` 是提交产物，改源码必须重建并提交） |
 
 **本插件独有的一格**是这一组**同时**成立：可恢复回收站且**日志目录与投影缓存一起搬**、`meta.json`
-记**原始绝对路径**、孤儿 subagent 级联清理、字节级占用大小、标签/备注/优先级。三家没有一家同时有
-这五项——最近的 `dream12347` 有回收站但没搜索/标签/大小/缓存处理，`hkkz9522` 有标签有批量但**永久
-删除且主动无视 subagent**。
+记**原始绝对路径**、孤儿 subagent 级联清理、字节级占用大小（显示在批量管理弹窗每行上）。三家没有
+一家同时有这几项——最近的 `dream12347` 有回收站但没有字节级大小，也没有任何缓存处理；`hkkz9522`
+有批量但**永久删除且主动无视 subagent**。
+
+**上一版还多一项标签/备注/优先级，那是本插件现在唯一落后 `hkkz9522` 的地方**：宿主 API、
+`state.json` 与 8 条自测都还在，但界面随设置页一起删掉了（按用户要求）。删的时候先试的是
+「把编辑器塞进表格单元格」，在 720px 内容列里必然溢出——那是**位置错了，不是功能错了**。
 
 代价也要说清楚：本插件的产品成熟度最低（没有工作区移动、没有收藏、没有 stats），而且行菜单操作
 **故意拒绝运行中与 subagent-origin 的会话**，所以「清理一个正在跑的 Side Chat」不是一键操作——这是
@@ -431,9 +440,14 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 
 ```powershell
 node .scratch/run-all.mjs          # 跑全部十个套件，末行 ALL GREEN
-node .scratch/redverify-all.mjs    # 37 个变异逐个注入，末行 caught=37 missed=0
+node .scratch/redverify-all.mjs    # 35 个变异逐个注入，末行 caught=35 missed=0
+node .scratch/redverify-extra.mjs  # 另外 4 个收尾类变异，末行 caught=4 missed=0
 ```
 
-`.scratch/check-anchors.mjs` 是给变红验证自身的护栏：每个注入锚点必须在源码里**恰好命中一次**，
-锚点悄悄失配会让「已捕获」变成假象。其余约 180 个一次性探针脚本与 asar dump 已被
-`.scratch/.gitignore` 排除——它们的价值在打印出来的那一刻就用完了，不该进仓库。
+`.scratch/check-anchors.mjs` 是给变红验证自身的护栏：它**直接 import 上面两个脚本的 `MUTATIONS`**
+（单一来源，抄一份就会漂），断言每个注入锚点在源码里**恰好命中一次**（`39/39`）。命中 0 次是锚点
+腐烂，命中 2 次更险——`String.replace` 只替第一个，变异会静静注入到别处，而报告仍然写「已捕获」。
+两种情况都算失败，都不计入 `caught`。
+
+其余约 180 个一次性探针脚本与 asar dump 已被 `.scratch/.gitignore` 排除——它们的价值在打印出来的
+那一刻就用完了，不该进仓库。

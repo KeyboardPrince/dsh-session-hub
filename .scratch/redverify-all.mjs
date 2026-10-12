@@ -8,6 +8,7 @@
 // hit count so a silently-stale anchor cannot masquerade as a passing check.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 const NODE = process.execPath
 const BACKUP = '.scratch/redverify-all.bak.js'
@@ -34,7 +35,7 @@ const SETTLE = 'test/settle-check.mjs'
 const E2E = 'test/e2e-real-home.mjs'
 const PATHCHECK = 'test/path-resolution-check.mjs'
 
-const MUTATIONS = [
+export const MUTATIONS = [
 	// --- Host: eviction and ordering -----------------------------------------
 	{ what: '不驱逐活会话（只删文件）', file: 'index.js',
 		from: "if (typeof store.liveEntryFor !== 'function' || typeof store.detachEntered !== 'function') {",
@@ -61,9 +62,11 @@ const MUTATIONS = [
 	{ what: '不级联清理子代理子会话', file: 'index.js',
 		from: 'const children = await findSubagentDescendants(ctx, sessionId)',
 		to: 'const children = []', suites: [HOST] },
-	{ what: '只查 listDescendants（看不见孤儿）[首次命中 = findSubagentDescendants]', file: 'index.js',
-		from: 'if (Array.isArray(listed)) snapshots = listed',
-		to: 'if (false) snapshots = listed', suites: [HOST] },
+	// The same three lines appear in `listSessionsForUi`; the anchor therefore
+	// carries the comment that follows only the cascade's copy.
+	{ what: '只查 listDescendants（看不见孤儿）', file: 'index.js',
+		from: `if (Array.isArray(listed)) snapshots = listed\n${T}} catch {\n${T}${T}snapshots = []\n${T}}\n\n${T}// Breadth-first`,
+		to: `if (false) snapshots = listed\n${T}} catch {\n${T}${T}snapshots = []\n${T}}\n\n${T}// Breadth-first`, suites: [HOST] },
 
 	// --- Host: trash placement and restore -----------------------------------
 	{ what: '回收站放进 sessions/ 之内', file: 'index.js',
@@ -99,78 +102,89 @@ const MUTATIONS = [
 	{ what: '行没消失却不给任何提示', file: 'client.js',
 		from: `${T}${T}${T}${T}${T}${T}if (!removed && result?.evicted !== true && result?.wasLive === true) {`,
 		to: `${T}${T}${T}${T}${T}${T}if (false) {`, suites: [CLIENT] },
-	{ what: 'single-row trash: the row is not dropped from the Client catalog', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}const sessions = ctx.get('sessions')\n${T}${T}${T}${T}${T}await sessions?.handleSessionRemoved?.(sessionId)\n${T}${T}${T}${T}${T}await sessions?.refresh?.()`,
-		to: `${T}${T}${T}${T}${T}const sessions = ctx.get('sessions')\n${T}${T}${T}${T}${T}if (false) await sessions?.handleSessionRemoved?.(sessionId)\n${T}${T}${T}${T}${T}await sessions?.refresh?.()`,
+	{ what: 'batch: the selection survives the batch that just emptied it', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}${T}selected: [],\n${T}${T}${T}${T}${T}${T}result: {`,
+		to: `${T}${T}${T}${T}${T}${T}selected: [...sessionIds],\n${T}${T}${T}${T}${T}${T}result: {`,
 		suites: [CLIENT] },
 	{ what: 'batch settle: trashed rows are not removed from the Client catalog', file: 'client.js',
 		from: `${T}${T}${T}${T}${T}for (const row of (payload.results ?? [])) {\n${T}${T}${T}${T}${T}${T}if (row.ok === true) await sessions?.handleSessionRemoved?.(row.sessionId)\n${T}${T}${T}${T}${T}}`,
 		to: `${T}${T}${T}${T}${T}for (const row of (payload.results ?? [])) {\n${T}${T}${T}${T}${T}${T}if (false) await sessions?.handleSessionRemoved?.(row.sessionId)\n${T}${T}${T}${T}${T}}`,
 		suites: [CLIENT] },
 
-	// --- Client: the settings page registration ------------------------------
-	{ what: 'settings.section 页根本没注册', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}name: 'settings.section',`,
-		to: `${T}${T}${T}${T}${T}name: 'settings.section.disabled',`, suites: [CLIENT] },
+	// --- Client: the settings page is gone -----------------------------------
+	{ what: 'settings.section 页又回来了', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}name: 'shell.overlay',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
+		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
+		suites: [CLIENT] },
 	{ what: 'route: management calls go to the delete route', file: 'client.js',
 		from: "const API_ROUTE = 'api/dsh-purge.api'",
 		to: "const API_ROUTE = 'api/dsh-purge.delete'", suites: [CLIENT] },
-	{ what: 'host failure: the page swallows the refusal', file: 'client.js',
+	{ what: 'host failure: the dialog swallows the refusal', file: 'client.js',
 		from: `${T}${T}${T}patchManager({ phase: 'ready', error:`,
 		to: `${T}${T}${T}patchManager({ phase: 'ready', error: null,`, suites: [CLIENT] },
 
-	// --- Client: rows, badges, filters ---------------------------------------
-	{ what: '子代理行默认就显示', file: 'client.js',
-		from: 'includeSubagents: false,', to: 'includeSubagents: true,', suites: [CLIENT] },
-	{ what: '全选只提交一行', file: 'client.js',
-		from: 'const selectable = rows.filter((row) => row.live !== true).map((row) => row.sessionId)',
-		to: 'const selectable = rows.filter((row) => row.live !== true).map((row) => row.sessionId).slice(0, 1)',
-		suites: [CLIENT] },
+	// --- Client: rows, badges, size ------------------------------------------
 	{ what: 'size column: byte size is never rendered', file: 'client.js',
 		from: 'formatBytes(row.sizeBytes)', to: "'—'", suites: [CLIENT] },
 	{ what: 'orphan badge: shown on every subagent row', file: 'client.js',
 		from: `${T}if (row.orphan === true) {`, to: `${T}if (row.origin === 'subagent') {`, suites: [CLIENT] },
 	{ what: 'live badge: shown on every row', file: 'client.js',
 		from: `${T}if (row.live === true) {`, to: `${T}if (true) {`, suites: [CLIENT] },
-	{ what: 'trash table: drops the restore button', file: 'client.js',
+	{ what: 'trash row: drops the restore button', file: 'client.js',
 		from: "t('trash.restore')", to: "t('trash.missingMeta')", suites: [CLIENT] },
-	{ what: 'annotate: the panel never posts the edit', file: 'client.js',
-		from: "await requestAction('annotate'", to: "if (false) await requestAction('annotate'", suites: [CLIENT] },
+	{ what: 'row title: falls back to the id for every row', file: 'client.js',
+		from: `${T}${T}${T}return typeof entry?.displayTitle === 'string' && entry.displayTitle !== '' ? entry.displayTitle : sessionId`,
+		to: `${T}${T}${T}return sessionId`, suites: [CLIENT] },
+	{ what: 'row subtitle: the path is never rendered', file: 'client.js',
+		from: `${T}${T}${T}if (typeof row.cwd === 'string' && row.cwd !== '') parts.push(row.cwd)`,
+		to: `${T}${T}${T}if (false) parts.push(row.cwd)`, suites: [CLIENT] },
 
-	// --- Client: search ------------------------------------------------------
-	{ what: 'search: the query is never matched against the title', file: 'client.js',
-		from: "return `${title}\\n${row.cwd ?? ''}\\n${row.sessionId}`.toLowerCase().includes(query)",
-		to: 'return true', suites: [CLIENT] },
-	{ what: 'search: the query is never matched against the path or id', file: 'client.js',
-		from: "return `${title}\\n${row.cwd ?? ''}\\n${row.sessionId}`.toLowerCase().includes(query)",
-		to: "return `${title}`.toLowerCase().includes(query)", suites: [CLIENT] },
-	{ what: 'search: title no longer matched', file: 'client.js',
-		from: "const title = titleOf(row.sessionId) ?? ''", to: "const title = ''", suites: [CLIENT] },
-
-	// --- Client: retention, tag and orphan filters ---------------------------
-	{ what: 'retention: the stored window is dropped from the field', file: 'client.js',
-		from: 'days: data?.settings?.autoCleanDays ?? 0,', to: 'days: 0,', suites: [CLIENT] },
-	{ what: 'retention: the input ignores the stored value', file: 'client.js',
-		from: 'useState(String(days ?? 0))', to: "useState('0')", suites: [CLIENT] },
-	{ what: 'tag filter: the tag dropdown is ignored', file: 'client.js',
-		from: 'view?.tag !==', to: 'view?.tag === undefined && false &&', suites: [CLIENT] },
-	{ what: 'orphans-only filter: ignored', file: 'client.js',
-		from: 'view?.orphansOnly === true', to: 'false', suites: [CLIENT] },
+	// --- Client: the batch itself --------------------------------------------
+	{ what: '全选只提交一行', file: 'client.js',
+		from: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)',
+		to: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId).slice(0, 1)',
+		suites: [CLIENT] },
+	{ what: 'select-all: the running row is queued anyway', file: 'client.js',
+		from: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)',
+		to: 'const selectable = sessions.map((row) => row.sessionId)',
+		suites: [CLIENT] },
+	{ what: 'a ticked row is never added to the selection', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}patchManager({ selected: next, result: null })`,
+		to: `${T}${T}${T}${T}${T}patchManager({ selected: [], result: null })`, suites: [CLIENT] },
+	{ what: 'the trash tab renders the session list instead', file: 'client.js',
+		from: `${T}${T}${T}if (view.tab === 'trash') {`,
+		to: `${T}${T}${T}if (false) {`, suites: [CLIENT] },
+	{ what: 'the empty-trash action is wired to the batch instead', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}onClick: emptyTrash,`,
+		to: `${T}${T}${T}${T}${T}onClick: () => trashSelected(selected),`, suites: [CLIENT] },
 
 	// --- Client: confirmation ------------------------------------------------
-	{ what: '彻底删除不问确认 [首次命中 = purgeEntry]', file: 'client.js',
-		from: "if (!confirmOnPage(ctx.locale.bind(NS)('trash.purgeConfirm'))) return",
-		to: 'if (false) return', suites: [CLIENT] },
+	// Both call sites read the same, so the anchor carries the enclosing
+	// declaration. An anchor matching twice is not "the first one": the runner
+	// refuses ambiguous anchors rather than picking one silently.
+	{ what: '彻底删除不问确认（purgeEntry）', file: 'client.js',
+		from: `${T}${T}${T}${T}const purgeEntry = (entryId) => guarded(async () => {\n${T}${T}${T}${T}${T}if (!confirmOnPage(t('trash.purgeConfirm'))) return`,
+		to: `${T}${T}${T}${T}const purgeEntry = (entryId) => guarded(async () => {\n${T}${T}${T}${T}${T}if (false) return`, suites: [CLIENT] },
+	{ what: '清空回收站不问确认（emptyTrash）', file: 'client.js',
+		from: `${T}${T}${T}${T}const emptyTrash = () => guarded(async () => {\n${T}${T}${T}${T}${T}if (!confirmOnPage(t('trash.purgeConfirm'))) return`,
+		to: `${T}${T}${T}${T}const emptyTrash = () => guarded(async () => {\n${T}${T}${T}${T}${T}if (false) return`, suites: [CLIENT] },
 ]
 
+// Run only when invoked directly: check-anchors.mjs imports this module for
+// its MUTATIONS, and importing must not start a 38-pass mutation run.
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) {
 const rows = []
 for (const mutation of MUTATIONS) {
 	const source = readFileSync(mutation.file, 'utf8')
 	const count = source.split(mutation.from).length - 1
 	copyFileSync(mutation.file, BACKUP)
-	if (count === 0) {
+	if (count !== 1) {
+		// 0 = the anchor rotted; >1 = `String.replace` would silently pick one of
+		// several sites and the mutation would test something other than it says.
+		// Both are failures, so neither is scored as "caught".
 		rows.push({ ...mutation, count, injected: null, restored: null })
-		console.log(`\n## ${mutation.what}  [${mutation.file}]  *** ANCHOR MISS ***`)
+		console.log(`\n## ${mutation.what}  [${mutation.file}]  *** ANCHOR ${count === 0 ? 'MISS' : 'AMBIGUOUS (' + count + ' hits)'} ***`)
 		continue
 	}
 	writeFileSync(mutation.file, source.replace(mutation.from, mutation.to))
@@ -187,14 +201,18 @@ rmSync(BACKUP, { force: true })
 console.log('\n\n======== README TABLE ROWS ========')
 for (const r of rows) {
 	if (r.injected === null) {
-		console.log(`| ANCHOR MISS | — | — |  <!-- ${r.what} -->`)
+		console.log(`| ANCHOR MISS | — | — | — |  <!-- ${r.what} -->`)
 		continue
 	}
 	r.suites.forEach((s, i) => {
-		console.log(`| \`${s.replace('test/', '')}\`（${r.what}） | ${r.restored[i]} | ${r.injected[i]} |`)
+		// A suite that scores the same either way did not catch this mutation; the
+		// row would read `10/10 | 10/10` and imply coverage that isn't there.
+		if (r.injected[i] === r.restored[i]) return
+		console.log(`| ${r.what} | \`${s.replace('test/', '')}\` | ${r.injected[i]} | ${r.restored[i]} |`)
 	})
 }
 const missed = rows.filter((r) => r.caught === false || r.injected === null)
 console.log(`\ncaught=${rows.filter((r) => r.caught === true).length}  missed=${missed.length}`)
 for (const r of missed) console.log('  MISSED: ' + r.what)
 writeFileSync('.scratch/redverify-all.json', JSON.stringify(rows, null, 1))
+}

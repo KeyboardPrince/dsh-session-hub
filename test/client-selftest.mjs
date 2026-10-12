@@ -164,15 +164,32 @@ check('registered a zh + en dictionary', dictionaries.length === 1 && dictionari
 	JSON.stringify(dictionaries.map((d) => d[0])))
 check('dictionary has both locales', dictionaries[0]?.[1]?.zh !== undefined && dictionaries[0]?.[1]?.en !== undefined)
 
-const rowEntry = registrations.find((r) => r.owner === 'sidebar.workspaces.session.menu.item')
-const dialogEntry = registrations.find((r) => r.owner === 'shell.overlay')
+const menuRows = registrations.filter((r) => r.owner === 'sidebar.workspaces.session.menu.item')
+const rowEntry = menuRows.find((r) => r.options?.id === 'dsh-purge.delete')
+const manageRowEntry = menuRows.find((r) => r.options?.id === 'dsh-purge.manage')
+const overlayEntries = registrations.filter((r) => r.owner === 'shell.overlay')
+const dialogEntry = overlayEntries.find((r) => r.options?.id === 'dsh-purge.confirm')
+const manageEntry = overlayEntries.find((r) => r.options?.id === 'dsh-purge.manage')
 
-check('registered exactly one menu row', registrations.filter((r) => r.owner === 'sidebar.workspaces.session.menu.item').length === 1)
-check('menu row uses order 500 (below archive 400)', rowEntry?.options?.order === 500, String(rowEntry?.options?.order))
-check('menu row id is namespaced', rowEntry?.options?.id === 'dsh-purge.delete', String(rowEntry?.options?.id))
-check('menu row declares the locale namespace', rowEntry?.options?.locale === 'dshPurge')
-check('registered a shell.overlay dialog', dialogEntry !== undefined)
-check('dialog lives outside the menu row (row unmounts with it)', dialogEntry?.owner !== rowEntry?.owner)
+// Two rows, not one button inside a row: the menu's keyboard walk reads
+// `button[role="menuitem"]` out of the DOM, so a second action in the same row
+// would be invisible to it.
+check('registered exactly two menu rows', menuRows.length === 2, JSON.stringify(menuRows.map((r) => r.options?.id)))
+check('the delete row uses order 500 (below archive 400)', rowEntry?.options?.order === 500, String(rowEntry?.options?.order))
+check('the manage row sits between archive and delete', manageRowEntry?.options?.order === 450, String(manageRowEntry?.options?.order))
+check('menu row ids are namespaced',
+	rowEntry?.options?.id === 'dsh-purge.delete' && manageRowEntry?.options?.id === 'dsh-purge.manage',
+	JSON.stringify(menuRows.map((r) => r.options?.id)))
+check('menu rows declare the locale namespace',
+	rowEntry?.options?.locale === 'dshPurge' && manageRowEntry?.options?.locale === 'dshPurge')
+check('registered the confirmation dialog and the batch dialog',
+	dialogEntry !== undefined && manageEntry !== undefined)
+check('dialogs live outside the menu row (row unmounts with it)',
+	overlayEntries.every((entry) => entry.owner !== 'sidebar.workspaces.session.menu.item'))
+// The settings page this plugin used to ship is gone: `settings.section` must
+// have no occupant of ours left, or the page would come back with no menus.
+check('no settings.section page is registered', registrations.every((r) => r.owner !== 'settings.section'),
+	JSON.stringify(registrations.map((r) => r.owner)))
 
 // ---------------------------------------------------------------------------
 // Row rendering
@@ -235,6 +252,31 @@ check('archived row reads 移到回收站', archivedLabels[0]?.props?.children =
 // Click behaviour: close the menu first, then open the dialog.
 normalButtons[0].props.onClick()
 check('click closes the menu first', normal.menu.includes(false), JSON.stringify(normal.menu))
+
+// The second row opens the batch dialog. It must be its own registration:
+// a second button inside the row above would be unreachable to the menu's
+// keyboard walk.
+{
+	const menu = []
+	const tree = manageRowEntry.component({
+		sessionId: 'session-test',
+		displayTitle: '示例会话',
+		useMenuOpenState: () => [true, (next) => menu.push(next)],
+		...manageRowEntry.options.inject(),
+		t,
+	})
+	const els = walk(tree)
+	const buttons = els.filter((el) => el.type === 'button')
+	check('the manage row renders exactly one button', buttons.length === 1, `${buttons.length} buttons`)
+	check('the manage row is a menuitem', buttons[0]?.props?.role === 'menuitem')
+	const labels = els.filter((el) => el.type === 'span' && el.props?.className === 'dshpurge-item-label')
+	check('the manage row reads 批量管理…', labels[0]?.props?.children === '批量管理…', String(labels[0]?.props?.children))
+	// Not destructive: bulk management is a list, not a delete.
+	check('the manage row is not styled as destructive',
+		!String(buttons[0]?.props?.className).includes('dshpurge-item-danger'), String(buttons[0]?.props?.className))
+	buttons[0].props.onClick()
+	check('clicking the manage row closes the menu first', menu.includes(false), JSON.stringify(menu))
+}
 
 // ---------------------------------------------------------------------------
 // Dialog behaviour
@@ -353,7 +395,7 @@ check('the notice can be dismissed',
 noticeStore.set(null)
 
 // ---------------------------------------------------------------------------
-// The settings page
+// The batch dialog
 // ---------------------------------------------------------------------------
 
 /** Let every already-queued microtask settle (the Host calls are promise chains). */
@@ -361,20 +403,13 @@ async function drain() {
 	for (let index = 0; index < 12; index++) await Promise.resolve()
 }
 
-const sectionEntry = registrations.find((r) => r.owner === 'settings.section')
-check('registered a settings.section page', sectionEntry !== undefined)
-check('the page uses our own section id', sectionEntry?.options?.id === 'dsh-purge-sessions', String(sectionEntry?.options?.id))
-check('the page sorts after every shipped page', sectionEntry?.options?.order === 900, String(sectionEntry?.options?.order))
-check('the nav label is a thunk, so it follows the locale', typeof sectionEntry?.options?.label === 'function'
-	&& sectionEntry.options.label() === '会话管理', String(sectionEntry?.options?.label?.()))
-check('the page declares the locale namespace', sectionEntry?.options?.locale === 'dshPurge')
+const manageInjected = manageEntry.options.inject()
+check('the dialog receives every Host operation it needs',
+	['store', 'openManager', 'closeManager', 'setTab', 'toggleSelect', 'setSelection', 'trashSelected', 'restoreEntry', 'purgeEntry', 'emptyTrash']
+		.every((name) => typeof manageInjected[name] !== 'undefined'),
+	JSON.stringify(Object.keys(manageInjected)))
 
-const panelInjected = sectionEntry.options.inject()
-check('the page receives every Host operation it needs',
-	['managerStore', 'loadManager', 'annotate', 'trashOne', 'trashSelected', 'restoreEntry', 'purgeEntry', 'emptyTrash', 'saveSettings', 'cleanNow']
-		.every((name) => typeof panelInjected[name] !== 'undefined'))
-
-/** One Host answer set covering everything the page asks for. */
+/** One Host answer set covering everything the dialog asks for. */
 const hostList = {
 	sessions: [
 		{ sessionId: 'session-test', cwd: 'C:/work', createdAt: 1000, sizeBytes: 2048, live: false, orphan: false },
@@ -383,228 +418,179 @@ const hostList = {
 		// orphan, so it is the only row that can show the orphan badge is keyed on
 		// the orphan flag rather than on `origin === 'subagent'`.
 		{ sessionId: 'session-child', cwd: 'C:/work', createdAt: 850, sizeBytes: 128, live: false, orphan: false, origin: 'subagent', parentSession: 'session-test' },
-		// A cwd of its own, so a path-shaped query has exactly one row to match:
-		// every other row shares `C:/work`, which would make a path assertion
-		// pass even for an implementation that only matched titles.
+		// A running session. The Host refuses to trash it, so the dialog must
+		// leave it out of select-all rather than queue a guaranteed failure.
 		{ sessionId: 'session-live', cwd: 'C:/spike-project', createdAt: 800, sizeBytes: 64, live: true, orphan: false },
 	],
-	annotations: { 'session-test': { tags: ['work'], note: 'note', priority: 2 } },
-	settings: { autoCleanDays: 7 },
 	trash: [{ entryId: '00000000000001-000-session-trashed', sessionId: 'session-trashed', title: '已删除会话', trashedAt: 1200, sizeBytes: 4096 }],
 }
 hostAnswers.list = hostList
 hostAnswers.deleteMany = { results: [{ sessionId: 'session-test', ok: true }], total: 1, failed: 0, succeeded: 1 }
-hostAnswers.delete = { sessionId: 'session-test', trashed: true, removedDirs: 1 }
-// The single-row route carries no action, so it gets its own answer slot.
-hostAnswers.singleDelete = { sessionId: 'session-orphan', trashed: true, removedDirs: 1 }
-hostAnswers.annotate = { sessionId: 'session-test', annotation: { tags: ['work'], note: 'note', priority: 2 } }
 hostAnswers.restore = { sessionId: 'session-trashed' }
 hostAnswers.purgeTrash = { removed: true }
 hostAnswers.emptyTrash = { purged: ['00000000000001-000-session-trashed'] }
-hostAnswers.settings = { settings: { autoCleanDays: 7 } }
-hostAnswers.cleanTrash = { purged: [] }
 
-const panelProps = {
-	...panelInjected,
+const manageProps = {
+	...manageInjected,
 	// Titles live in the Client catalog, never in the Host's session header.
 	useSessions: (selector) => selector({ byId: catalogById }),
 	t,
 }
 
-/** Render the page once and return its host elements plus their text. */
-function renderPanel() {
-	const els = walk(sectionEntry.component(panelProps))
+/** Render the dialog once and return its host elements plus their text. */
+function renderDialog() {
+	const els = walk(manageEntry.component(manageProps))
 	return { els, text: JSON.stringify(els.map((el) => el.props?.children)) }
-}
-
-/** The buttons the page offers, by label. */
-function panelButtons(els) {
-	return els.filter((el) => el.type === 'button')
 }
 
 /** Find one button by its label. */
 function button(els, label) {
-	return panelButtons(els).find((el) => el.props?.children === label)
+	return els.filter((el) => el.type === 'button').find((el) => el.props?.children === label)
 }
 
-// The first render happens before any Host call, so it can only show the
-// loading state. Everything that depends on Host data is asserted after the
-// list has been pulled.
-const initial = renderPanel()
-check('the page names itself', initial.text.includes('会话管理'))
-check('the page explains that annotations never reach the model', initial.text.includes('不会写进会话日志'))
-check('the page reports nothing until the Host answers', initial.text.includes('正在读取'))
-
-// The first-mount effect is what actually pulls the list. React discards an
-// effect's return value, so the effect cannot hand back its promise — the test
-// drains the queue instead of awaiting it.
-check('mounting the page asks the Host for the list', componentEffects.length > 0)
-componentEffects[componentEffects.length - 1]()
-await drain()
-const listRequest = requests.find((r) => r.body.action === 'list')
-check('the page requests the management list', listRequest !== undefined, JSON.stringify(requests.map((r) => r.body.action)))
-check('the list request goes to the management route', listRequest?.route === 'api/dsh-purge.api', String(listRequest?.route))
-
-// Re-render with the Host's answer in place.
-const loaded = renderPanel()
-check('a loaded row shows its catalog title', loaded.text.includes('示例会话'))
-check('the page shows the Host byte size', loaded.text.includes('2.0 KB'), loaded.text.slice(0, 400))
-check('a running row is shown with its badge', loaded.text.includes('运行中'))
-check('the page offers every column header', ['选择', '会话', '占用', '创建时间', '标签 / 备注 / 优先级', '操作']
-	.every((label) => loaded.text.includes(label)), loaded.text.slice(0, 400))
-check('the trash table offers restore and permanent delete', loaded.text.includes('恢复') && loaded.text.includes('彻底删除'))
-check('the retention window is shown', loaded.text.includes('回收站保留天数'))
-// The label says the setting exists; this says the STORED value reached the
-// field. Asserting only the label let `days: 0` pass.
-const numberInput = loaded.els.find((el) => el.type === 'input' && el.props?.type === 'number')
-check('the retention field carries the stored window', numberInput?.props?.value === '7', String(numberInput?.props?.value))
-
-/** Whether an exact string is rendered anywhere on the page. */
+/** Whether an exact string is rendered anywhere. */
 function rendersText(els, text) {
 	return els.some((el) => el.props?.children === text)
 }
 
-// A subagent row is hidden until it is asked for, and its orphan badge only
-// then becomes visible — that flag is the whole reason the row is listed.
-check('a subagent row is hidden by default', !rendersText(loaded.els, '孤儿会话'),
-	JSON.stringify(loaded.els.filter((el) => String(el.props?.children).includes('孤儿')).map((el) => el.props?.children)))
-const toggles = loaded.els.filter((el) => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['aria-label'] === undefined)
-check('the page offers the subagent and orphan filters', toggles.length >= 2, String(toggles.length))
-toggles[0]?.props?.onChange({ target: { checked: true } })
-const withSubagents = renderPanel()
-check('asking for subagents reveals the orphan', rendersText(withSubagents.els, '孤儿会话') && withSubagents.text.includes('孤儿'))
-
-// Badges are keyed per flag, not per row kind. Two subagents are now on the
-// page (session-orphan, session-child) but only one of them is an orphan, and
-// only one row of any kind is live — so a badge that fired on the wrong
-// predicate would render too many of itself.
+/** How many times a label is rendered. */
 const badgeCount = (els, label) => els.filter((el) => el.props?.children === label).length
-check('the orphan badge appears on the orphan and nowhere else', badgeCount(withSubagents.els, '孤儿') === 1,
-	`orphan badges=${badgeCount(withSubagents.els, '孤儿')}`)
-check('every subagent row is badged as a subagent', badgeCount(withSubagents.els, '子代理') === 2,
-	`subagent badges=${badgeCount(withSubagents.els, '子代理')}`)
-check('the live badge appears on the live row and nowhere else', badgeCount(withSubagents.els, '运行中') === 1,
-	`live badges=${badgeCount(withSubagents.els, '运行中')}`)
 
-// Each filter must actually narrow the rows, not merely render a control.
-// Only an assertion about the resulting row set can catch a filter that ignores
-// its own value.
-const selectBy = (els, label) => els.find((el) => el.type === 'select' && el.props?.['aria-label'] === label)
-const tagSelect = selectBy(withSubagents.els, '标签')
-check('the page offers a tag dropdown', tagSelect !== undefined)
-tagSelect?.props?.onChange({ target: { value: 'work' } })
-const tagFiltered = renderPanel()
-check('picking a tag keeps only the rows carrying it',
-	rendersText(tagFiltered.els, '示例会话') && !rendersText(tagFiltered.els, '孤儿会话'), tagFiltered.text.slice(0, 200))
-tagSelect?.props?.onChange({ target: { value: '' } })
+// `text` is a JSON dump of every element's children, so it also contains the raw
+// row objects the dialog was handed — a bare `text.includes('C:/work')` would
+// pass even if the subtitle were never rendered, because the unmounted row
+// object still carries `cwd`. These two read the rendered nodes instead.
+/** The title of each rendered session row. */
+const rowTitles = (els) => els
+	.filter((el) => el.props?.className === 'dshpurge-row-main')
+	.map((el) => (Array.isArray(el.props.children) ? el.props.children[0] : el.props.children))
+/** The subtitle line of each rendered session row. */
+const rowSubtitles = (els) => els
+	.filter((el) => el.props?.className === 'dshpurge-row-sub')
+	.map((el) => String(el.props.children))
 
-const prioritySelect = selectBy(renderPanel().els, '优先级')
-prioritySelect?.props?.onChange({ target: { value: '2' } })
-const priorityFiltered = renderPanel()
-check('picking a priority keeps only the rows at it',
-	rendersText(priorityFiltered.els, '示例会话') && !rendersText(priorityFiltered.els, '孤儿会话'),
-	priorityFiltered.text.slice(0, 200))
-prioritySelect?.props?.onChange({ target: { value: '' } })
+// Closed until a menu row opens it. The store outlives the row, so `open` is
+// the only thing that decides whether the shell renders anything.
+manageInjected.closeManager()
+check('the dialog renders nothing while it is closed', manageEntry.component(manageProps) === null)
 
-// The orphans-only toggle is the second checkbox in the toolbar (the first is
-// the subagent toggle, which is already on).
-const orphansToggle = renderPanel().els
-	.filter((el) => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['aria-label'] === undefined)[1]
-orphansToggle?.props?.onChange({ target: { checked: true } })
-const orphansOnly = renderPanel()
-check('the orphans-only toggle drops the rows whose parent is still there',
-	rendersText(orphansOnly.els, '孤儿会话') && !rendersText(orphansOnly.els, '示例会话'), orphansOnly.text.slice(0, 200))
-orphansToggle?.props?.onChange({ target: { checked: false } })
-
-// Selecting and trashing a batch: one Host call, and the row is settled.
-const selectAll = button(withSubagents.els, '全选')
-check('the page offers select-all', selectAll !== undefined)
-selectAll?.props?.onClick()
-const afterSelect = renderPanel()
-check('select-all skips the running row, which cannot be trashed', afterSelect.text.includes('已选 3 个'), afterSelect.text.slice(0, 200))
-
-const trashButton = button(afterSelect.els, '把选中的移到回收站')
-check('the page offers a batch trash button', trashButton !== undefined,
-	JSON.stringify(panelButtons(afterSelect.els).map((el) => el.props?.children)))
-await trashButton?.props?.onClick()
+await manageInjected.openManager()
 await drain()
-const batchRequest = requests.find((r) => r.body.action === 'deleteMany')
-check('the batch is sent as one Host call', batchRequest !== undefined, JSON.stringify(requests.map((r) => r.body.action)))
+const listRequest = requests.find((r) => r.body.action === 'list')
+check('opening the dialog asks the Host for the list', listRequest !== undefined,
+	JSON.stringify(requests.map((r) => r.body.action)))
+check('the list request goes to the management route', listRequest?.route === 'api/dsh-purge.api', String(listRequest?.route))
+
+const opened = renderDialog()
+check('the dialog names itself', opened.text.includes('批量管理'))
+check('a loaded row shows its catalog title', rowTitles(opened.els).includes('示例会话'), JSON.stringify(rowTitles(opened.els)))
+// A row with no catalog entry has no title to show, so the id is the honest
+// fallback rather than a blank line. Asserted against the rendered row titles:
+// the id also appears in the raw row object, so a substring test would pass
+// even with no title rendered at all.
+check('a row missing from the catalog falls back to its id', rowTitles(opened.els).includes('session-child'), JSON.stringify(rowTitles(opened.els)))
+// The subtitle is the only place the working directory appears on screen.
+check('a row subtitle carries its working directory', rowSubtitles(opened.els).some((line) => line.includes('C:/work')), JSON.stringify(rowSubtitles(opened.els)))
+// The Host measures the log file; the dialog has to show that number.
+check('the dialog shows the Host byte size', opened.text.includes('2.0 KB'), opened.text.slice(0, 400))
+check('a running row is shown with its badge', opened.text.includes('运行中'))
+check('the dialog offers both the catalog and the trash', opened.text.includes('会话') && opened.text.includes('回收站'))
+check('the dialog reports how much is selected', opened.text.includes('共 4 个，已选 0 个'), opened.text.slice(0, 300))
+
+// Badges are keyed per flag, not per row kind. Two rows are subagents
+// (session-orphan, session-child) but only one of them is an orphan, and only
+// one row of any kind is live — so a badge that fired on the wrong predicate
+// would render too many of itself.
+check('the orphan badge appears on the orphan and nowhere else', badgeCount(opened.els, '孤儿') === 1,
+	`orphan badges=${badgeCount(opened.els, '孤儿')}`)
+check('every subagent row is badged as a subagent', badgeCount(opened.els, '子代理') === 2,
+	`subagent badges=${badgeCount(opened.els, '子代理')}`)
+check('the live badge appears on the live row and nowhere else', badgeCount(opened.els, '运行中') === 1,
+	`live badges=${badgeCount(opened.els, '运行中')}`)
+
+// Ticking one row is the smallest unit of the feature, and it has to reach the
+// Host on its own — not as part of a select-all.
+{
+	const box = opened.els.filter((el) => el.type === 'input' && el.props?.type === 'checkbox')
+		.find((el) => el.props?.['aria-label'] === '示例会话')
+	check('each session row offers a tick', box !== undefined)
+	box?.props?.onChange({ target: { checked: true } })
+	const ticked = renderDialog()
+	check('ticking a row counts it as selected', ticked.text.includes('已选 1 个'), ticked.text.slice(0, 300))
+	await button(ticked.els, '把选中的移到回收站')?.props?.onClick()
+	await drain()
+	const batch = requests.filter((r) => r.body.action === 'deleteMany').pop()
+	check('one ticked row is sent as a batch of one',
+		JSON.stringify(batch?.body?.sessionIds) === '["session-test"]', JSON.stringify(batch?.body?.sessionIds))
+}
+
+// Select-all is the shortcut, and it must respect what the Host will refuse.
+await manageInjected.openManager()
+await drain()
+const selectAll = button(renderDialog().els, '全选')
+check('the dialog offers select-all', selectAll !== undefined)
+selectAll?.props?.onClick()
+const afterSelect = renderDialog()
+check('select-all skips the running row, which cannot be trashed', afterSelect.text.includes('已选 3 个'), afterSelect.text.slice(0, 300))
+
+await button(afterSelect.els, '把选中的移到回收站')?.props?.onClick()
+await drain()
+// The last batch, not the first: the tick-one-row case above already posted one.
+const batchRequest = requests.filter((r) => r.body.action === 'deleteMany').pop()
+check('the batch is sent as one Host call', batchRequest !== undefined,
+	JSON.stringify(requests.map((r) => r.body.action)))
 const batchIds = batchRequest?.body?.sessionIds ?? []
 check('the batch carries exactly the selected ids',
 	['session-test', 'session-orphan', 'session-child'].every((id) => batchIds.includes(id)) && batchIds.length === 3,
 	JSON.stringify(batchIds))
 check('a trashed row is dropped from the Client catalog too', removedIds.includes('session-test'), JSON.stringify(removedIds))
-check('the batch result is reported on the page', renderPanel().text.includes('成功 1 个，失败 0 个'), renderPanel().text.slice(0, 200))
+check('the batch result is reported in the dialog',
+	renderDialog().text.includes('成功 1 个，失败 0 个'), renderDialog().text.slice(0, 300))
+check('the selection is cleared after the batch', renderDialog().text.includes('已选 0 个'))
 
-// The row-level button is a second, independent path to the Host: it must send
-// its own request and settle that one row, not merely repeat the batch.
-{
-	const before = removedIds.length
-	const rowButton = button(renderPanel().els, '移到回收站')
-	check('each row offers its own trash button', rowButton !== undefined,
-		JSON.stringify(panelButtons(renderPanel().els).map((el) => el.props?.children)))
-	await rowButton?.props?.onClick()
-	await drain()
-	const single = requests.filter((r) => r.body.action === undefined)
-	check('the row button posts a single delete for that row',
-		single.length > 0 && typeof single[single.length - 1].body.sessionId === 'string',
-		JSON.stringify(single.map((r) => r.body.sessionId)))
-	const settled = single[single.length - 1]?.body.sessionId
-	check('the row button settles the very row it posted',
-		removedIds.length > before && removedIds[removedIds.length - 1] === settled, JSON.stringify(removedIds))
-}
-
-// The search box is a behaviour, not just a rendered input: typing a title must
-// actually narrow the table. Asserting only that the box exists let a filter
-// that ignored its own query pass.
-const searchBox = renderPanel().els.find((el) => el.type === 'input' && el.props?.type === 'search')
-check('the page has a search box', searchBox !== undefined)
-searchBox?.props?.onChange({ target: { value: '示例' } })
-const searched = renderPanel()
-check('typing a title narrows the table to that row',
-	rendersText(searched.els, '示例会话') && !rendersText(searched.els, '孤儿会话') && searched.text.includes('共 1 个'),
-	searched.text.slice(0, 300))
-searchBox?.props?.onChange({ target: { value: '绝不会匹配的字符串' } })
-check('a query that matches nothing empties the table', renderPanel().text.includes('没有符合条件'), renderPanel().text.slice(0, 200))
-// Title-only matching would pass the two checks above, so the path and the id
-// each get a query that only they can satisfy.
-searchBox?.props?.onChange({ target: { value: 'spike-project' } })
-const byPath = renderPanel()
-check('a query matches the working directory too',
-	rendersText(byPath.els, '运行中') && !rendersText(byPath.els, '示例会话'), byPath.text.slice(0, 300))
-searchBox?.props?.onChange({ target: { value: 'session-child' } })
-const byId = renderPanel()
-check('a query matches the session id too',
-	rendersText(byId.els, 'session-child') && !rendersText(byId.els, '示例会话'), byId.text.slice(0, 300))
-searchBox?.props?.onChange({ target: { value: '' } })
-
-// Annotations go to the plugin's own Host state, not to a session log.
-await panelInjected.annotate('session-test', { tags: ['work'], note: 'n', priority: 1 })
-check('annotate posts to the Host', requests.some((r) => r.body.action === 'annotate' && r.body.sessionId === 'session-test'),
-	JSON.stringify(requests.filter((r) => r.body.action === 'annotate')))
+// The trash half. The settings page is gone, so this dialog is the plugin's
+// only route back for a trashed session — an assertion about the tab is an
+// assertion that undo still has a home.
+manageInjected.setTab('trash')
+const trashView = renderDialog()
+// Same trap as the session rows: the raw trash entry object carries its title,
+// so the rendered node is what has to be checked.
+check('the trash tab lists a trashed session with its title', rendersText(trashView.els, '已删除会话'), trashView.text.slice(0, 400))
+check('the trash tab reports how many are in the trash', trashView.text.includes('回收站里有 1 个会话'))
+check('a trashed row offers restore and permanent delete',
+	button(trashView.els, '恢复') !== undefined && button(trashView.els, '彻底删除') !== undefined,
+	JSON.stringify(trashView.els.filter((el) => el.type === 'button').map((el) => el.props?.children)))
+check('the trash tab offers emptying the whole trash', button(trashView.els, '清空回收站') !== undefined)
 
 // Restoring puts the row back into the catalog.
-await panelInjected.restoreEntry('00000000000001-000-session-trashed')
-check('restore posts the entry id', requests.some((r) => r.body.action === 'restore' && r.body.entryId === '00000000000001-000-session-trashed'))
-check('restore refreshes the catalog so the row comes back', refreshCount > 0)
+const refreshesBefore = refreshCount
+await button(trashView.els, '恢复')?.props?.onClick()
+await drain()
+check('restore posts the entry id',
+	requests.some((r) => r.body.action === 'restore' && r.body.entryId === '00000000000001-000-session-trashed'),
+	JSON.stringify(requests.filter((r) => r.body.action === 'restore')))
+check('restore refreshes the catalog so the row comes back', refreshCount > refreshesBefore)
 
 // Permanent deletion asks first, then posts.
 const confirmCalls = []
 globalThis.window.confirm = (message) => { confirmCalls.push(message); return true }
-await panelInjected.purgeEntry('00000000000001-000-session-trashed')
+await button(renderDialog().els, '彻底删除')?.props?.onClick()
+await drain()
 check('permanent delete asks for confirmation first', confirmCalls.length === 1, JSON.stringify(confirmCalls))
 check('permanent delete posts the entry id', requests.some((r) => r.body.action === 'purgeTrash'))
-await panelInjected.emptyTrash()
+await button(renderDialog().els, '清空回收站')?.props?.onClick()
+await drain()
 check('emptying the trash asks too', confirmCalls.length === 2)
 check('emptying the trash posts the action', requests.some((r) => r.body.action === 'emptyTrash'))
 
-// A refusal is shown on the page instead of thrown.
+// A refusal is shown in the dialog instead of thrown: the dialog keeps its
+// shape and the user gets the Host's own reason.
+manageInjected.setTab('sessions')
 hostAnswers.list = new Error('宿主拒绝了这个请求')
-await panelInjected.loadManager()
-const errorTree = walk(sectionEntry.component(panelProps))
-const errorText = JSON.stringify(errorTree.map((el) => el.props?.children))
-check('a Host refusal is shown on the page', errorText.includes('宿主拒绝了这个请求'), errorText.slice(0, 200))
+await manageInjected.openManager()
+await drain()
+const errorText = renderDialog().text
+check('a Host refusal is shown in the dialog', errorText.includes('宿主拒绝了这个请求'), errorText.slice(0, 300))
 hostAnswers.list = hostList
 
 // ---------------------------------------------------------------------------

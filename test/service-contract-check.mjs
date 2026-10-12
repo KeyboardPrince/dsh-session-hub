@@ -101,7 +101,7 @@ check('the Host evicts via liveEntryFor + detachEntered',
 check('the Host reports the eviction outcome',
 	/evicted: eviction\.evicted, eviction: eviction\.reason/.test(hosted))
 check('REGRESSION: the Host no longer archives on the delete path',
-	!/archiveForRemoval/.test(code(hosted)) && !/registry\.archiveSession\(/.test(code(hosted)))
+	!/archiveForRemoval/.test(code(hosted)) && !/registry\.archiveSession/.test(code(hosted)))
 check('REGRESSION: the Host RELEASES the archive membership (keeping it leaves an archived row)',
 	/for \(const method of \['unarchiveSession', 'unpinSession'\]\)/.test(hosted))
 check('REGRESSION: the settle never archives (that would RELOCATE the row)',

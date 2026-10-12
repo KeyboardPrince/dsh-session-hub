@@ -138,10 +138,12 @@ function makeCtx(services) {
 function settleOf(services) {
 	let settle
 	const ctx = makeCtx(services)
-	// Capture the shell.overlay entry's injected settle.
+	// Capture the confirmation dialog's injected settle. The plugin registers
+	// more than one `shell.overlay` entry (the confirmation dialog and the bulk
+	// manager), so select by id rather than taking whichever registered last.
 	const originalRegister = ctx.slots.register
 	ctx.slots.register = (options, component) => {
-		if (options.name === 'shell.overlay') settle = options.inject().settle
+		if (options.name === 'shell.overlay' && options.id === 'dsh-purge.confirm') settle = options.inject().settle
 		return () => {}
 	}
 	void originalRegister

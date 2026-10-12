@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session trash (dsh-purge)",
-    "description": "Adds Move to trash at the bottom of a session row's \"...\" menu, plus a Session manager page in Settings: batch cleanup, trash restore, byte sizes, search, tags, notes and priorities."
+    "description": "Adds Move to trash and Manage in bulk at the bottom of a session row's \"...\" menu: tick several sessions at once, restore or purge from the trash, and see how much disk each one takes."
   }
 }

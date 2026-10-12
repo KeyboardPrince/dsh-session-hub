@@ -2,6 +2,7 @@
 // same injection/restore/diff method, so the table has no inherited numbers.
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, readFileSync, writeFileSync, rmSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 const NODE = process.execPath
 const BACKUP = '.scratch/redverify-extra.bak.js'
@@ -23,7 +24,7 @@ const SERVICE = 'test/service-contract-check.mjs'
 const CATALOG = 'test/catalog-refresh-check.mjs'
 const VIS = 'test/delete-visibility-check.mjs'
 
-const MUTATIONS = [
+export const MUTATIONS = [
 	{ what: '改回先归档（把归档当隐藏手段）', file: 'index.js',
 		from: `${T}const eviction = await evictFromLiveStore(ctx, sessionId)`,
 		to: `${T}registry.archiveSession?.(sessionId)\n${T}const eviction = await evictFromLiveStore(ctx, sessionId)`,
@@ -42,12 +43,16 @@ const MUTATIONS = [
 		suites: [CATALOG, VIS] },
 ]
 
+// Run only when invoked directly: check-anchors.mjs imports this module for
+// its MUTATIONS, and importing must not start a 38-pass mutation run.
+const isMain = process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) {
 const rows = []
 for (const mutation of MUTATIONS) {
 	const source = readFileSync(mutation.file, 'utf8')
 	const count = source.split(mutation.from).length - 1
-	if (count === 0) {
-		console.log(`\n## ${mutation.what}  *** ANCHOR MISS ***`)
+	if (count !== 1) {
+		console.log(`\n## ${mutation.what}  *** ANCHOR ${count === 0 ? 'MISS' : 'AMBIGUOUS (' + count + ' hits)'} ***`)
 		rows.push({ ...mutation, count, injected: null, restored: null, caught: null })
 		continue
 	}
@@ -62,4 +67,19 @@ for (const mutation of MUTATIONS) {
 	mutation.suites.forEach((s, i) => console.log(`   ${s.replace('test/', '')}: ${injected[i]}  ->  ${restored[i]}`))
 }
 rmSync(BACKUP, { force: true })
+
+console.log('\n\n======== README TABLE ROWS ========')
+for (const r of rows) {
+	if (r.injected === null) {
+		console.log(`| ANCHOR MISS | — | — | — |  <!-- ${r.what} -->`)
+		continue
+	}
+	r.suites.forEach((s, i) => {
+		// A suite that scores the same either way did not catch this mutation; the
+		// row would read `14/14 | 14/14` and imply coverage that isn't there.
+		if (r.injected[i] === r.restored[i]) return
+		console.log(`| ${r.what} | \`${s.replace('test/', '')}\` | ${r.injected[i]} | ${r.restored[i]} |`)
+	})
+}
 writeFileSync('.scratch/redverify-extra.json', JSON.stringify(rows, null, 1))
+}
