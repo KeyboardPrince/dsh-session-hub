@@ -1,3 +1,9 @@
 node_modules/
 dist/
 *.log
+
+# One-shot handoff notes. Deliberately not tracked: they go stale immediately
+# (HEAD moves, test counts change) and the durable record is README.md,
+# GLOSSARY.md and .scratch/. Ignoring them also keeps `git add -A` from
+# committing a document whose own last instruction is to delete it.
+HANDOFF.md
