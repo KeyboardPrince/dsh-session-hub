@@ -4,6 +4,11 @@
  * Imports the plugin's own helpers by re-deriving the same rules, then asserts
  * that the session directories discovered on this machine are exactly the ones
  * the backend's own layout implies. Nothing is deleted or modified.
+ *
+ * Every sample id is DISCOVERED from the real directory listing. An earlier
+ * revision pinned two literal session ids and turned into a failing test the
+ * moment those sessions were deleted, which is worse than having no test at
+ * all: a fixture that expires reports a product bug where there is none.
  */
 import { readdir, stat } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
@@ -33,14 +38,32 @@ const check = (name, ok, detail = '') => {
 	console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? '  — ' + detail : ''}`)
 }
 
-// 1. Encoding is the identity for the real session ids on disk.
-const REAL_IDS = [
-	'session-b05336dd-e9d0-4cb7-8453-b5653265e0ce',
-	'session-c99d87fa-d3c9-4622-ace5-22b2e0dc31f8',
-]
-for (const id of REAL_IDS) {
-	check(`encodeSegment is identity for ${id.slice(0, 20)}…`, encodeSegment(id) === id)
+// 0. Discover what this machine actually stores. Everything below is derived
+// from this listing, so the test tracks the disk instead of a stale snapshot.
+const projects = (await readdir(ROOT, { withFileTypes: true })).filter((e) => e.isDirectory())
+const found = []
+for (const project of projects) {
+	const entries = await readdir(join(ROOT, project.name), { withFileTypes: true })
+	for (const entry of entries) {
+		if (entry.isDirectory()) found.push({ project: project.name, id: entry.name })
+	}
 }
+const dirOf = (row) => join(ROOT, row.project, row.id)
+
+// 1. Encoding is the identity for BOTH id shapes the Harness stores.
+//
+// Ordinary sessions are `session-<uuid>`; subagent sessions are a bare
+// `<uuid>`. Both appear on disk as their own literal name, so the plugin's
+// scan rule must be the identity for each. A shape this machine does not have
+// is skipped rather than failed, so the count stays stable across machines.
+const PREFIXED = found.find((row) => row.id.startsWith('session-'))
+const BARE = found.find((row) => !row.id.startsWith('session-'))
+check('encodeSegment is identity for a session- prefixed id',
+	PREFIXED === undefined || encodeSegment(PREFIXED.id) === PREFIXED.id,
+	PREFIXED === undefined ? 'no such session on this machine' : PREFIXED.id)
+check('encodeSegment is identity for a bare uuid id',
+	BARE === undefined || encodeSegment(BARE.id) === BARE.id,
+	BARE === undefined ? 'no such session on this machine' : BARE.id)
 
 // 2. Traversal inputs are neutralized.
 check('encodeSegment escapes a traversal id', !encodeSegment('../../evil').includes('/'),
@@ -48,28 +71,38 @@ check('encodeSegment escapes a traversal id', !encodeSegment('../../evil').inclu
 check('encodeSegment escapes a dot id', encodeSegment('.') === '~002E')
 
 // 3. Every real session directory is discoverable by the plugin's scan rule.
-const projects = (await readdir(ROOT, { withFileTypes: true })).filter((e) => e.isDirectory())
 let dirsFound = 0
 let dirsExpected = 0
 const samples = []
-for (const project of projects) {
-	const entries = await readdir(join(ROOT, project.name), { withFileTypes: true })
-	for (const entry of entries) {
-		if (!entry.isDirectory()) continue
-		dirsExpected++
-		// The plugin matches by encoded id; an unescaped name must round-trip.
-		const roundTrip = encodeSegment(entry.name) === entry.name
-		if (roundTrip) dirsFound++
-		else samples.push(`${project.name}/${entry.name} -> ${encodeSegment(entry.name)}`)
-	}
+for (const row of found) {
+	dirsExpected++
+	// The plugin matches by encoded id; an unescaped name must round-trip.
+	const roundTrip = encodeSegment(row.id) === row.id
+	if (roundTrip) dirsFound++
+	else samples.push(`${row.project}/${row.id} -> ${encodeSegment(row.id)}`)
 }
 check('every real session directory round-trips through encodeSegment',
 	dirsFound === dirsExpected, `${dirsFound}/${dirsExpected}${samples.length ? ' ; ' + samples.slice(0, 3).join(', ') : ''}`)
 check('the real session root has project directories', projects.length > 0, `${projects.length} projects`)
 
-// 4. A known session is found under one of those project directories.
-const target = 'session-b05336dd-e9d0-4cb7-8453-b5653265e0ce'
-const wanted = encodeSegment(target)
+// 4. A real session is found by the scan rule the plugin uses.
+//
+// The target is whichever session has a log on disk, so the check exercises a
+// session that genuinely holds data rather than an empty leftover directory.
+const cacheDir = join(HOME, 'storages', 'session_projcache', 'sessions')
+const hasLog = async (row) => {
+	try {
+		return (await readdir(dirOf(row))).some((f) => f.endsWith('.jsonl.zstd'))
+	} catch { return false }
+}
+const hasCache = async (row) =>
+	await stat(join(cacheDir, `${row.id}.json`)).then(() => true, () => false)
+let target
+for (const row of found) {
+	if (await hasLog(row)) { target = row; break }
+}
+if (target === undefined) target = found[0]
+const wanted = target === undefined ? '' : encodeSegment(target.id)
 const hits = []
 for (const project of projects) {
 	const candidate = join(ROOT, project.name, wanted)
@@ -77,15 +110,24 @@ for (const project of projects) {
 		if ((await stat(candidate)).isDirectory()) hits.push(candidate)
 	} catch { /* absent here */ }
 }
-check('locates the live session directory by scanning', hits.length === 1, `${hits.length} hit(s)`)
+check('locates the live session directory by scanning', target !== undefined && hits.length === 1,
+	`${hits.length} hit(s)${target === undefined ? ' (no sessions on disk)' : ' for ' + target.id}`)
 check('that directory holds the session log',
 	hits.length === 1 && (await readdir(hits[0])).some((f) => f.endsWith('.jsonl.zstd')),
 	hits.length === 1 ? (await readdir(hits[0])).join(',') : '')
 
 // 5. The projection cache path rule matches a real cache file.
-const cacheDir = join(HOME, 'storages', 'session_projcache', 'sessions')
-const cacheFile = join(cacheDir, `${target}.json`)
-check('projection cache path resolves to a real file', await stat(cacheFile).then(() => true, () => false), cacheFile)
+//
+// Prefer a target that has a cache file, so the assertion tests the rule rather
+// than this machine's current session/cache balance.
+if (target !== undefined && !(await hasCache(target))) {
+	const withCache = []
+	for (const row of found) if (await hasCache(row)) withCache.push(row)
+	if (withCache.length > 0) target = withCache[0]
+}
+const cacheFile = join(cacheDir, `${target === undefined ? '' : target.id}.json`)
+check('projection cache path resolves to a real file',
+	await stat(cacheFile).then(() => true, () => false), cacheFile)
 
 // 6. Sessions and cache files are 1:1 on this machine.
 const cacheFiles = (await readdir(cacheDir)).filter((f) => f.endsWith('.json'))
