@@ -38,8 +38,14 @@ const React = {
 	},
 	useRef(initial) { return { current: initial ?? null } },
 	useLayoutEffect() { /* DOM-only concern; not exercised here */ },
+	// Recorded rather than run: the page's first-mount effect reaches the Host,
+	// and the test drives that call itself so it can assert what was posted.
+	useEffect(fn) { componentEffects.push(fn) },
 	useSyncExternalStore(_subscribe, getSnapshot) { return getSnapshot() },
 }
+
+/** Effects registered by components, in mount order. */
+const componentEffects = []
 
 let registration
 globalThis.window = {
@@ -89,9 +95,44 @@ globalThis.document = {
 }
 
 const effects = []
+/** Every Host call the plugin makes, as {route, body}. */
+const requests = []
+/** Answers the plugin's Host calls, keyed by action. */
+const hostAnswers = {}
+globalThis.fetch = async (route, init) => {
+	const body = JSON.parse(init.body)
+	requests.push({ route, body })
+	const answer = hostAnswers[body.action]
+	if (answer === undefined) throw new Error('unexpected Host call: ' + body.action)
+	const payload = typeof answer === 'function' ? answer(body) : answer
+	if (payload instanceof Error) {
+		return { status: 500, json: async () => ({ ok: false, message: payload.message }) }
+	}
+	return { status: 200, json: async () => ({ ok: true, ...payload }) }
+}
+globalThis.window.confirm = () => true
+
+/** A session catalog shaped like the harness's, for title lookup. */
+const catalogById = {
+	'session-test': { displayTitle: '示例会话', cwd: 'C:/work' },
+	'session-orphan': { displayTitle: '孤儿会话', cwd: 'C:/work' },
+}
+let refreshCount = 0
+const removedIds = []
+/** Set to the real `t` once the dictionary is loaded; used by locale.bind. */
+let tRef = (key) => key
+const sessionsStub = {
+	list: { getSnapshot: () => ({ ids: Object.keys(catalogById), byId: catalogById }) },
+	handleSessionRemoved: async (id) => { removedIds.push(id) },
+	refresh: async () => { refreshCount++ },
+}
+
 const ctx = {
 	effect: (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
-	locale: { register: (ns, dicts) => { dictionaries.push([ns, dicts]); return () => {} } },
+	locale: {
+		register: (ns, dicts) => { dictionaries.push([ns, dicts]); return () => {} },
+		bind: () => (key, params) => tRef(key, params),
+	},
 	slots: {
 		// `inject(key, callback)` runs the callback as an effect; the callback
 		// returns the disposer, and each `register()` returns one too.
@@ -104,7 +145,7 @@ const ctx = {
 			return () => {}
 		},
 	},
-	get: () => undefined,
+	get: (name) => (name === 'sessions' ? sessionsStub : undefined),
 }
 
 plugin.apply(ctx)
@@ -140,6 +181,7 @@ const t = (key, params) => {
 	if (params !== undefined) text = text.replace(/\{(\w+)\}/g, (_m, name) => String(params[name] ?? ''))
 	return text
 }
+tRef = t
 
 /**
  * Collect every host element in a descriptor tree, resolving function
@@ -179,12 +221,12 @@ check('row renders exactly one button', normalButtons.length === 1, `${normalBut
 check('row button is a menuitem', normalButtons[0]?.props?.role === 'menuitem')
 check('row button is type=button', normalButtons[0]?.props?.type === 'button')
 const normalLabels = walk(normal.tree).filter((el) => el.type === 'span' && el.props?.className === 'dshpurge-item-label')
-check('normal row reads 删除会话', normalLabels[0]?.props?.children === '删除会话', String(normalLabels[0]?.props?.children))
+check('normal row reads 移到回收站', normalLabels[0]?.props?.children === '移到回收站', String(normalLabels[0]?.props?.children))
 check('row is visually destructive', String(normalButtons[0]?.props?.className).includes('dshpurge-item-danger'))
 
 const archivedRow = renderRow({ archived: true })
 const archivedLabels = walk(archivedRow.tree).filter((el) => el.type === 'span' && el.props?.className === 'dshpurge-item-label')
-check('archived row reads 删除归档', archivedLabels[0]?.props?.children === '删除归档', String(archivedLabels[0]?.props?.children))
+check('archived row reads 移到回收站', archivedLabels[0]?.props?.children === '移到回收站', String(archivedLabels[0]?.props?.children))
 
 // Click behaviour: close the menu first, then open the dialog.
 normalButtons[0].props.onClick()
@@ -221,14 +263,14 @@ check('dialog renders once a request is pending', dialogTree !== null)
 const dialogEls = walk(dialogTree)
 const dialogRoot = dialogEls.find((el) => el.props?.role === 'dialog')
 check('dialog has role=dialog and aria-modal', dialogRoot?.props?.['aria-modal'] === 'true')
-check('dialog is titled', dialogRoot?.props?.['aria-label'] === '永久删除这个会话？', String(dialogRoot?.props?.['aria-label']))
+check('dialog is titled', dialogRoot?.props?.['aria-label'] === '把这个会话移到回收站？', String(dialogRoot?.props?.['aria-label']))
 const dialogText = JSON.stringify(dialogEls.map((el) => el.props?.children))
 check('dialog names the session in its description', dialogText.includes('示例会话'))
 
 const buttons = dialogEls.filter((el) => el.type === 'button')
-const confirm = buttons.find((el) => el.props?.children === '确认删除')
+const confirm = buttons.find((el) => el.props?.children === '移到回收站')
 const cancel = buttons.find((el) => el.props?.children === '取消')
-check('dialog offers 确认删除 and 取消', confirm !== undefined && cancel !== undefined)
+check('dialog offers 移到回收站 and 取消', confirm !== undefined && cancel !== undefined)
 check('confirm button is destructive', String(confirm?.props?.className).includes('dshpurge-button-danger'))
 check('cancel is the initial focus target', cancel?.props?.['data-modal-autofocus'] === '')
 
@@ -259,7 +301,7 @@ const throwing = {
 }
 requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true }) })
 const throwingEls = walk(throwing && dialogEntry.component(throwing))
-const throwingConfirm = throwingEls.filter((el) => el.type === 'button').find((el) => el.props?.children === '确认删除')
+const throwingConfirm = throwingEls.filter((el) => el.type === 'button').find((el) => el.props?.children === '移到回收站')
 throwingConfirm.props.onClick()
 await new Promise((resolve) => setTimeout(resolve, 0))
 const afterThrow = walk(dialogEntry.component(throwing))
@@ -272,10 +314,10 @@ check('a throwing settle still clears the request', requestStore.getSnapshot() =
 // UI must say so instead of closing silently on a row that stays.
 // ---------------------------------------------------------------------------
 
-/** Click 确认删除 in whatever dialog the current props render. */
+/** Click 移到回收站 in whatever dialog the current props render. */
 async function confirmDialog(props) {
 	const buttons = walk(dialogEntry.component(props)).filter((el) => el.type === 'button')
-	buttons.find((el) => el.props?.children === '确认删除').props.onClick()
+	buttons.find((el) => el.props?.children === '移到回收站').props.onClick()
 	// The success chain is `run().then(async …)`, so draining takes several
 	// microtask turns: the run promise, then the awaited settle.
 	for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0))
@@ -289,6 +331,9 @@ check('a fully removed row raises no notice', noticeStore.getSnapshot() === null
 	String(noticeStore.getSnapshot()))
 
 // (b) The Host still holds it: the notice must appear and name the restart.
+// It has to say BOTH that the files are already in the trash and that the row
+// only clears on a restart, because that is the only honest description of a
+// session whose eviction failed.
 noticeStore.set(null)
 requestStore.set({ sessionId: 'session-test', displayTitle: '示例会话', run: async () => ({ ok: true, wasLive: true }) })
 await confirmDialog({ ...dialogProps, settle: async () => false })
@@ -297,11 +342,167 @@ check('a host-held row raises the notice', noticeStore.getSnapshot() === 'sessio
 const noticeEls = walk(dialogEntry.component({ requestStore, noticeStore, t }))
 const noticeText = JSON.stringify(noticeEls.map((el) => el.props?.children))
 check('the notice explains the row stays and a restart clears it',
-	noticeText.includes('重启') && noticeText.includes('记录已删除'),
+	noticeText.includes('重启') && noticeText.includes('回收站'),
 	noticeText.slice(0, 200))
 check('the notice can be dismissed',
 	noticeEls.filter((el) => el.type === 'button').some((el) => el.props?.children === '知道了'))
 noticeStore.set(null)
+
+// ---------------------------------------------------------------------------
+// The settings page
+// ---------------------------------------------------------------------------
+
+/** Let every already-queued microtask settle (the Host calls are promise chains). */
+async function drain() {
+	for (let index = 0; index < 12; index++) await Promise.resolve()
+}
+
+const sectionEntry = registrations.find((r) => r.owner === 'settings.section')
+check('registered a settings.section page', sectionEntry !== undefined)
+check('the page uses our own section id', sectionEntry?.options?.id === 'dsh-purge-sessions', String(sectionEntry?.options?.id))
+check('the page sorts after every shipped page', sectionEntry?.options?.order === 900, String(sectionEntry?.options?.order))
+check('the nav label is a thunk, so it follows the locale', typeof sectionEntry?.options?.label === 'function'
+	&& sectionEntry.options.label() === '会话管理', String(sectionEntry?.options?.label?.()))
+check('the page declares the locale namespace', sectionEntry?.options?.locale === 'dshPurge')
+
+const panelInjected = sectionEntry.options.inject()
+check('the page receives every Host operation it needs',
+	['managerStore', 'loadManager', 'annotate', 'trashOne', 'trashSelected', 'restoreEntry', 'purgeEntry', 'emptyTrash', 'saveSettings', 'cleanNow']
+		.every((name) => typeof panelInjected[name] !== 'undefined'))
+
+/** One Host answer set covering everything the page asks for. */
+const hostList = {
+	sessions: [
+		{ sessionId: 'session-test', cwd: 'C:/work', createdAt: 1000, sizeBytes: 2048, live: false, orphan: false },
+		{ sessionId: 'session-orphan', cwd: 'C:/work', createdAt: 900, sizeBytes: 512, live: false, orphan: true, origin: 'subagent', parentSession: 'session-gone' },
+		{ sessionId: 'session-live', cwd: 'C:/work', createdAt: 800, sizeBytes: 64, live: true, orphan: false },
+	],
+	annotations: { 'session-test': { tags: ['work'], note: 'note', priority: 2 } },
+	settings: { autoCleanDays: 7 },
+	trash: [{ entryId: '00000000000001-000-session-trashed', sessionId: 'session-trashed', title: '已删除会话', trashedAt: 1200, sizeBytes: 4096 }],
+}
+hostAnswers.list = hostList
+hostAnswers.deleteMany = { results: [{ sessionId: 'session-test', ok: true }], total: 1, failed: 0, succeeded: 1 }
+hostAnswers.delete = { sessionId: 'session-test', trashed: true, removedDirs: 1 }
+hostAnswers.annotate = { sessionId: 'session-test', annotation: { tags: ['work'], note: 'note', priority: 2 } }
+hostAnswers.restore = { sessionId: 'session-trashed' }
+hostAnswers.purgeTrash = { removed: true }
+hostAnswers.emptyTrash = { purged: ['00000000000001-000-session-trashed'] }
+hostAnswers.settings = { settings: { autoCleanDays: 7 } }
+hostAnswers.cleanTrash = { purged: [] }
+
+const panelProps = {
+	...panelInjected,
+	// Titles live in the Client catalog, never in the Host's session header.
+	useSessions: (selector) => selector({ byId: catalogById }),
+	t,
+}
+
+/** Render the page once and return its host elements plus their text. */
+function renderPanel() {
+	const els = walk(sectionEntry.component(panelProps))
+	return { els, text: JSON.stringify(els.map((el) => el.props?.children)) }
+}
+
+/** The buttons the page offers, by label. */
+function panelButtons(els) {
+	return els.filter((el) => el.type === 'button')
+}
+
+/** Find one button by its label. */
+function button(els, label) {
+	return panelButtons(els).find((el) => el.props?.children === label)
+}
+
+// The first render happens before any Host call, so it can only show the
+// loading state. Everything that depends on Host data is asserted after the
+// list has been pulled.
+const initial = renderPanel()
+check('the page names itself', initial.text.includes('会话管理'))
+check('the page explains that annotations never reach the model', initial.text.includes('不会写进会话日志'))
+check('the page reports nothing until the Host answers', initial.text.includes('正在读取'))
+
+// The first-mount effect is what actually pulls the list. React discards an
+// effect's return value, so the effect cannot hand back its promise — the test
+// drains the queue instead of awaiting it.
+check('mounting the page asks the Host for the list', componentEffects.length > 0)
+componentEffects[componentEffects.length - 1]()
+await drain()
+const listRequest = requests.find((r) => r.body.action === 'list')
+check('the page requests the management list', listRequest !== undefined, JSON.stringify(requests.map((r) => r.body.action)))
+check('the list request goes to the management route', listRequest?.route === 'api/dsh-purge.api', String(listRequest?.route))
+
+// Re-render with the Host's answer in place.
+const loaded = renderPanel()
+check('a loaded row shows its catalog title', loaded.text.includes('示例会话'))
+check('the page shows the Host byte size', loaded.text.includes('2.0 KB'), loaded.text.slice(0, 400))
+check('a running row is shown with its badge', loaded.text.includes('运行中'))
+check('the page offers every column header', ['选择', '会话', '占用', '创建时间', '标签 / 备注 / 优先级', '操作']
+	.every((label) => loaded.text.includes(label)), loaded.text.slice(0, 400))
+check('the trash table offers restore and permanent delete', loaded.text.includes('恢复') && loaded.text.includes('彻底删除'))
+check('the retention window is shown', loaded.text.includes('回收站保留天数'))
+
+/** Whether an exact string is rendered anywhere on the page. */
+function rendersText(els, text) {
+	return els.some((el) => el.props?.children === text)
+}
+
+// A subagent row is hidden until it is asked for, and its orphan badge only
+// then becomes visible — that flag is the whole reason the row is listed.
+check('a subagent row is hidden by default', !rendersText(loaded.els, '孤儿会话'),
+	JSON.stringify(loaded.els.filter((el) => String(el.props?.children).includes('孤儿')).map((el) => el.props?.children)))
+const toggles = loaded.els.filter((el) => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['aria-label'] === undefined)
+check('the page offers the subagent and orphan filters', toggles.length >= 2, String(toggles.length))
+toggles[0]?.props?.onChange({ target: { checked: true } })
+const withSubagents = renderPanel()
+check('asking for subagents reveals the orphan', rendersText(withSubagents.els, '孤儿会话') && withSubagents.text.includes('孤儿'))
+
+// Selecting and trashing a batch: one Host call, and the row is settled.
+const selectAll = button(withSubagents.els, '全选')
+check('the page offers select-all', selectAll !== undefined)
+selectAll?.props?.onClick()
+const afterSelect = renderPanel()
+check('select-all skips the running row, which cannot be trashed', afterSelect.text.includes('已选 2 个'), afterSelect.text.slice(0, 200))
+
+const trashButton = button(afterSelect.els, '把选中的移到回收站')
+check('the page offers a batch trash button', trashButton !== undefined,
+	JSON.stringify(panelButtons(afterSelect.els).map((el) => el.props?.children)))
+await trashButton?.props?.onClick()
+await drain()
+const batchRequest = requests.find((r) => r.body.action === 'deleteMany')
+check('the batch is sent as one Host call', batchRequest !== undefined, JSON.stringify(requests.map((r) => r.body.action)))
+check('the batch carries exactly the selected ids', JSON.stringify(batchRequest?.body?.sessionIds) === '["session-orphan","session-test"]'
+	|| JSON.stringify(batchRequest?.body?.sessionIds) === '["session-test","session-orphan"]', JSON.stringify(batchRequest?.body?.sessionIds))
+check('a trashed row is dropped from the Client catalog too', removedIds.includes('session-test'), JSON.stringify(removedIds))
+check('the batch result is reported on the page', renderPanel().text.includes('成功 1 个，失败 0 个'), renderPanel().text.slice(0, 200))
+
+// Annotations go to the plugin's own Host state, not to a session log.
+await panelInjected.annotate('session-test', { tags: ['work'], note: 'n', priority: 1 })
+check('annotate posts to the Host', requests.some((r) => r.body.action === 'annotate' && r.body.sessionId === 'session-test'),
+	JSON.stringify(requests.filter((r) => r.body.action === 'annotate')))
+
+// Restoring puts the row back into the catalog.
+await panelInjected.restoreEntry('00000000000001-000-session-trashed')
+check('restore posts the entry id', requests.some((r) => r.body.action === 'restore' && r.body.entryId === '00000000000001-000-session-trashed'))
+check('restore refreshes the catalog so the row comes back', refreshCount > 0)
+
+// Permanent deletion asks first, then posts.
+const confirmCalls = []
+globalThis.window.confirm = (message) => { confirmCalls.push(message); return true }
+await panelInjected.purgeEntry('00000000000001-000-session-trashed')
+check('permanent delete asks for confirmation first', confirmCalls.length === 1, JSON.stringify(confirmCalls))
+check('permanent delete posts the entry id', requests.some((r) => r.body.action === 'purgeTrash'))
+await panelInjected.emptyTrash()
+check('emptying the trash asks too', confirmCalls.length === 2)
+check('emptying the trash posts the action', requests.some((r) => r.body.action === 'emptyTrash'))
+
+// A refusal is shown on the page instead of thrown.
+hostAnswers.list = new Error('宿主拒绝了这个请求')
+await panelInjected.loadManager()
+const errorTree = walk(sectionEntry.component(panelProps))
+const errorText = JSON.stringify(errorTree.map((el) => el.props?.children))
+check('a Host refusal is shown on the page', errorText.includes('宿主拒绝了这个请求'), errorText.slice(0, 200))
+hostAnswers.list = hostList
 
 // ---------------------------------------------------------------------------
 
