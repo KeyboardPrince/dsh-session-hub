@@ -74,6 +74,7 @@ const ctx = {
 			}
 		}
 		if (name === 'agents') return { get: () => undefined }
+		if (name === 'sessions') return sessionsStore
 		if (name === 'sessionPersistence') {
 			// Mirrors the shipped shape: snapshots of `{ header, revision, sizeBytes }`.
 			// S3 is a subagent child (a Side Chat thread); S1/S2 are ordinary.
@@ -97,6 +98,37 @@ const ctx = {
 /** Sessions the fake registry can resolve, and the ones it has archived. */
 const known = new Set()
 const archived = new Set()
+
+/**
+ * The fake `SessionStore`, modelling the real eviction API exactly
+ * (`dsh-session/lib/index.js`): `liveEntryFor(session)` returns the store entry
+ * or throws, and `detachEntered(entry)` is the ONLY place `store.delete` runs.
+ * `emitDisposed` fires `session/disposed` for an announced entry.
+ *
+ * A session starts live so the eviction path is exercised; S1 is the target.
+ */
+const liveEntries = new Map()
+/** Ids the store emitted `session/disposed` for. */
+const disposed = []
+for (const id of [S1, S2]) liveEntries.set(id, { id, session: { id }, announced: true })
+
+const sessionsStore = {
+	get: (id) => (liveEntries.has(id) ? liveEntries.get(id).session : undefined),
+	list: () => [...liveEntries.values()].map((entry) => entry.session),
+	liveEntryFor(session) {
+		const entry = liveEntries.get(session.id)
+		if (entry === undefined || entry.session !== session) {
+			throw new Error(`session "${session.id}" is not live in this store`)
+		}
+		return entry
+	},
+	detachEntered(entry) {
+		if (!liveEntries.has(entry.id)) return
+		liveEntries.delete(entry.id)
+		if (entry.announced) disposed.push(entry.id)
+	},
+	async flush() { /* nothing buffered in the fake */ },
+}
 
 apply(ctx)
 
@@ -152,18 +184,22 @@ check('an unknown id is not mistaken for a subagent',
 	res.status === 404 || (await res.json()).code !== 'subagent-session',
 	`status ${res.status}`)
 
-// 4. Delete S1 for real. The registry must be able to resolve it so the archive
-//    step (which hides the row) can succeed.
+// 4. Delete S1 for real.
 known.add(S1)
 res = await post({ sessionId: S1 })
 const ok1 = await res.json()
 check('deletes a session', res.status === 200 && ok1.ok === true, JSON.stringify(ok1))
 check('removed the session directory', !existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
 check('removed the projection cache', !existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`)))
-check('REGRESSION: archived the session so its row is hidden',
-	registryCalls.some(([m, id]) => m === 'archive' && id === S1) && archived.has(S1), JSON.stringify(registryCalls))
-check('REGRESSION: never unarchived it (that would put the row back)',
-	!registryCalls.some(([m]) => m === 'unarchive'), JSON.stringify(registryCalls))
+check('REGRESSION: the session was evicted from the live store',
+	ok1.evicted === true, JSON.stringify(ok1))
+check('REGRESSION: the store no longer holds it', sessionsStore.get(S1) === undefined)
+check('REGRESSION: the eviction emitted session/disposed (the harness own removal path)',
+	disposed.includes(S1), JSON.stringify(disposed))
+check('REGRESSION: the archive membership was RELEASED (keeping it would leave an archived row)',
+	registryCalls.some(([m, id]) => m === 'unarchive' && id === S1), JSON.stringify(registryCalls))
+check('REGRESSION: the session was never archived (archiving RELOCATES the row)',
+	!registryCalls.some(([m]) => m === 'archive'), JSON.stringify(registryCalls))
 
 // 5. A sibling session survives untouched.
 check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd')))
@@ -182,15 +218,19 @@ check('the idempotent delete reports nothing left to remove',
 	gone.removedDirs === 0 && gone.removedCache === false && gone.alreadyGone === true, JSON.stringify(gone))
 check('the idempotent delete still releases dangling registry references',
 	registryCalls.some(([m, id]) => m === 'unpin' && id === S1), JSON.stringify(registryCalls))
-check('the idempotent delete never releases the archive membership',
-	!registryCalls.some(([m]) => m === 'unarchive'), JSON.stringify(registryCalls))
+check('the idempotent delete also releases the archive membership',
+	registryCalls.some(([m, id]) => m === 'unarchive' && id === S1), JSON.stringify(registryCalls))
 
-// 7. Idempotent second delete of S2 after manual directory loss.
+// 7. Idempotent second delete of S2 after manual directory loss. S2 is still
+//    LIVE, so this also proves the idempotent path evicts what is left.
 await rm(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true, force: true })
 res = await post({ sessionId: S2 })
 const ok2 = await res.json()
 check('still cleans the cache when the log is already gone', res.status === 200 && ok2.removedCache === true,
 	JSON.stringify(ok2))
+check('deleting a session whose log is already gone still evicts it',
+	ok2.evicted === true, JSON.stringify(ok2))
+check('...and the store no longer holds it', sessionsStore.get(S2) === undefined)
 
 // 8. Unrelated paths survive.
 check('an unrelated file in the home still exists', existsSync(join(HOME, 'storages', 'workspace.json')))

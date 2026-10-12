@@ -184,48 +184,83 @@ async function sessionActivity(ctx, sessionId) {
 }
 
 /**
- * Hide a session from the sidebar BEFORE its files are destroyed.
+ * Take a session out of the Host's live store, which is what actually removes
+ * its row.
  *
- * This is the step that makes the row disappear immediately, and it has to run
- * first. The sidebar's own visibility rule is an archive filter
- * (`dsh-client-ui-workspace` client.js:357-367):
+ * WHY THIS IS THE FIX. The sidebar renders every view from ONE catalog, filtered
+ * by the archive set (`dsh-client-ui-workspace/lib/client.js:357-367`):
  *
- *     function sessionVisible(session, current, archived, archivedFilter) {
- *       if (session.origin === "subagent") return false
- *       if (session.blank && session.id !== current) return false
- *       switch (archivedFilter) {
- *         case "default": return !archived.has(session.id)   // archived => hidden
- *         ...
+ *     case "default": return !archived.has(session.id)   // archived => hidden
+ *     case "only":    return  archived.has(session.id)   // archived => SHOWN
  *
- * An archived id is not rendered in the default view, so adding the session to
- * the registry's archive set removes its row at once — even while the Host still
- * holds the session in memory. That is what makes this work without a restart,
- * and it is why the archive membership must be KEPT, not released.
+ * A single id cannot satisfy both filters, so an archived session is not hidden
+ * — it is RELOCATED into the archived view. That is exactly what the user saw:
+ * deleting moved the row instead of removing it, and deleting from the archived
+ * view changed nothing. The row leaves both views only when the id leaves the
+ * CATALOG entirely.
  *
- * Ordering is forced by the registry itself: `archiveSession` refuses an id that
- * is neither live nor in a persistence listing
- * (`dsh-workspace/lib/index.js:527`, `sessionKnown`), so it has to be called
- * while the log still exists — i.e. before the delete, never after. Archiving
- * also drops the session's pin in the same durable write (line 536), so pinning
- * and archival stay mutually exclusive.
+ * The catalog is `persisted ∪ live` (`dsh-session-query/lib/index.js:95-116`),
+ * and the live contribution wins by id, so deleting files is not enough while
+ * the Host still holds the session: it is re-listed on every pull. The session
+ * must leave the `SessionStore`.
+ *
+ * `SessionStore` exposes the two methods that do it. They are not in the service
+ * directory, but they are public (no `#`), and they are the harness's own
+ * removal path:
+ *
+ *     liveEntryFor(session)  -> the store entry, or throws when not live
+ *     detachEntered(entry)   -> store.delete(entry.id), then emitDisposed(entry)
+ *
+ * `detachEntered` is the ONLY place `this.store.delete` is called in the whole
+ * codebase, and `emitDisposed` fires `session/disposed` — which the Session
+ * Controller already relays to the browser as `api-session/removed`. Driving
+ * these two therefore evicts the session AND tells the client, through the
+ * harness's own path rather than a hand-rolled event.
+ *
+ * Ordering matters. `detachEntered` emits `session/disposed`, and a dispose-time
+ * flush can rewrite the log the caller is about to delete, so the session is
+ * flushed FIRST and the files are removed AFTER the eviction — never the other
+ * way round.
  *
  * @param ctx - the plugin context.
- * @param sessionId - the session to hide.
- * @returns whether the session is now in the archive set.
+ * @param sessionId - the session to evict.
+ * @returns a description of what happened, for the response and the tests.
  */
-async function archiveForRemoval(ctx, sessionId) {
-	const registry = ctx.get('workspaceRegistry')
-	if (registry === undefined || registry === null) return false
-	if (typeof registry.archiveSession !== 'function') return false
+async function evictFromLiveStore(ctx, sessionId) {
+	const store = ctx.get('sessions')
+	if (store === undefined || store === null) return { evicted: false, reason: 'no-store' }
+	const session = store.get?.(sessionId)
+	if (session === undefined) return { evicted: false, reason: 'not-live' }
+	if (typeof store.liveEntryFor !== 'function' || typeof store.detachEntered !== 'function') {
+		return { evicted: false, reason: 'no-eviction-api' }
+	}
+
+	// Commit anything the session still has buffered, BEFORE the store entry
+	// goes. A dispose-time flush after the files are removed can recreate the
+	// log directory, which is how a "deleted" session comes back.
+	let flushed = false
 	try {
-		await registry.archiveSession(sessionId)
-		return true
+		if (typeof store.flush === 'function') {
+			await store.flush(session)
+			flushed = true
+		}
 	} catch {
-		// Unknown to the registry, or the write chain refused. The filesystem
-		// delete still proceeds; the row may then need a restart to leave.
-		return false
+		// A session with nothing to flush, or no durability listener: the
+		// eviction below is still correct.
+	}
+
+	try {
+		const entry = store.liveEntryFor(session)
+		store.detachEntered(entry)
+		return { evicted: true, flushed, reason: 'detached' }
+	} catch (error) {
+		// `liveEntryFor` throws when the session is not actually live, and
+		// `detachEntered` returns early if the entry was already replaced. Both
+		// mean there is nothing to evict, not that the delete should fail.
+		return { evicted: false, flushed, reason: String(error?.message ?? error) }
 	}
 }
+
 
 /**
  * Release every registry reference a deleted session still holds.
@@ -264,14 +299,19 @@ async function releaseRegistryReferences(ctx, sessionId) {
 	const registry = ctx.get('workspaceRegistry')
 	if (registry === undefined || registry === null) return []
 	const released = []
-	// `unpinSession` only. Never `unarchiveSession`: the archive membership is
-	// what hides the row, so releasing it would undo the fix.
-	if (typeof registry.unpinSession === 'function') {
+	// BOTH sets are released. The archive set is not a hiding place: the sidebar
+	// renders the archived view from the same catalog filtered by
+	// `archived.has(id)` (`case "only"`), so leaving an id there leaves a row in
+	// the archived view forever — the "点击删除归档也没用" symptom. Removing the
+	// session from the CATALOG is what removes the row; these sets only decide
+	// which view would show it.
+	for (const method of ['unarchiveSession', 'unpinSession']) {
+		if (typeof registry[method] !== 'function') continue
 		try {
-			await registry.unpinSession(sessionId)
-			released.push('unpinSession')
+			await registry[method](sessionId)
+			released.push(method)
 		} catch {
-			// Not pinned / unknown: nothing to release.
+			// Not archived / not pinned / unknown: nothing to release.
 		}
 	}
 
@@ -473,13 +513,21 @@ async function purgeSession(ctx, sessionId) {
 	// Read liveness BEFORE removing anything. A session still attached to the
 	// Host's SessionStore keeps being listed by the Host's catalog (which unions
 	// live memory over the disk listing), so its sidebar row cannot disappear in
-	// this process even though its files are gone. The client needs this to tell
-	// the user the truth instead of leaving a row that will not go away.
+	// this process unless the session leaves that store. `evictFromLiveStore`
+	// below does exactly that.
 	const wasLive = isLive(ctx, sessionId)
 
 	const dirs = await findSessionDirs(sessionId)
 	const cachePath = projectionCachePath(sessionId)
 	const cacheExisted = await exists(cachePath)
+
+	// EVICT FIRST, then delete. This is the step that actually removes the row,
+	// and it must run before the files go: `detachEntered` emits
+	// `session/disposed`, whose listeners can flush the session, and a flush
+	// after the deletion would recreate the log directory the caller just
+	// removed. Evicting first also means the Host stops listing the session
+	// before anything on disk changes.
+	const eviction = await evictFromLiveStore(ctx, sessionId)
 
 	if (dirs.length === 0 && cacheExisted === false) {
 		// Nothing left to destroy: the log and the cache are already gone, but the
@@ -487,24 +535,16 @@ async function purgeSession(ctx, sessionId) {
 		// deletion succeeded while the client failed to drop the row, and the user
 		// then clicks the stale row again. Refusing here would be technically
 		// truthful and practically useless, so treat the second click as an
-		// idempotent delete: hide the row and release whatever registry
-		// references are still dangling, and report success.
-		//
-		// `archiveForRemoval` cannot succeed here (the registry refuses an id it
-		// cannot find), which is harmless: the archive membership from the first
-		// click is still in place and still hiding the row.
-		const archived = await archiveForRemoval(ctx, sessionId)
+		// idempotent delete: evict what is still live and release whatever
+		// registry references are dangling, then report success.
 		const released = await releaseRegistryReferences(ctx, sessionId)
 		const announced = announceRemoval(ctx, sessionId)
-		return { sessionId, removedDirs: 0, removedCache: false, archived, released, announced, wasLive, alreadyGone: true }
+		return {
+			sessionId, removedDirs: 0, removedCache: false,
+			evicted: eviction.evicted, eviction: eviction.reason,
+			released, announced, wasLive, alreadyGone: true,
+		}
 	}
-
-	// Hide the row FIRST, while the session is still findable: the registry
-	// refuses to archive an id it cannot resolve, so this has to precede the
-	// filesystem delete. Once the archive set holds the id, the sidebar's
-	// visibility filter drops the row even though the Host may still hold the
-	// session in memory — that is what removes the need for a restart.
-	const archived = await archiveForRemoval(ctx, sessionId)
 
 	// A missing session id is only valid when nothing at all is left; a
 	// malformed id is caught earlier, so reaching here with dirs === 0 still
@@ -515,7 +555,11 @@ async function purgeSession(ctx, sessionId) {
 	const released = await releaseRegistryReferences(ctx, sessionId)
 	const announced = announceRemoval(ctx, sessionId)
 
-	return { sessionId, removedDirs, removedCache, archived, released, announced, wasLive, alreadyGone: false }
+	return {
+		sessionId, removedDirs, removedCache,
+		evicted: eviction.evicted, eviction: eviction.reason, flushed: eviction.flushed === true,
+		released, announced, wasLive, alreadyGone: false,
+	}
 }
 
 /**

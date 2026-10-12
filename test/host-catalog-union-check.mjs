@@ -131,7 +131,7 @@ async function rm(p) {
 
 const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath',
 	'findSessionDirs', 'exists', 'removeIfPresent', 'sessionActivity', 'isLive',
-	'sessionHeader', 'refuseSubagent', 'archiveForRemoval', 'releaseRegistryReferences',
+	'sessionHeader', 'refuseSubagent', 'evictFromLiveStore', 'releaseRegistryReferences',
 	'announceRemoval', 'purgeSession']
 const body = names.map((n) => extractFunction(source, n)).join('\n\n')
 
@@ -165,11 +165,8 @@ function makeCtx(live, agentBacked = live) {
 	const registry = {
 		archivedSessionIds: [],
 		list: () => workspaces,
-		// Mirrors `workspaceRegistry.archiveSession`: it refuses an id it cannot
-		// resolve, and it drops the pin in the same write. A session already in
-		// the set resolves early, BEFORE the existence check
-		// (dsh-workspace/lib/index.js:526-527) — which is what makes the
-		// client-side re-assert after the delete safe.
+		// Mirrors `workspaceRegistry.archiveSession` (dsh-workspace/lib/index.js:524):
+		// it refuses an id it cannot resolve, and drops the pin in the same write.
 		async archiveSession(id) {
 			if (this.archivedSessionIds.includes(id)) return
 			if (!attached.has(id)) throw new Error(`unknown session ${id}`)
@@ -180,9 +177,40 @@ function makeCtx(live, agentBacked = live) {
 		},
 		async unpinSession() {},
 	}
+
+	// The real SessionStore's eviction API, modelled exactly
+	// (dsh-session/lib/index.js): `liveEntryFor(session)` returns the entry or
+	// throws, and `detachEntered(entry)` is the ONLY place `store.delete` runs.
+	// `emitDisposed` fires `session/disposed` when the entry was announced.
+	const liveEntries = new Map()
+	for (const id of attached) liveEntries.set(id, { id, session: { id }, announced: true })
+	const store = {
+		get: (id) => (liveEntries.has(id) ? liveEntries.get(id).session : undefined),
+		list: () => [...liveEntries.values()].map((entry) => entry.session),
+		liveEntryFor(session) {
+			const entry = liveEntries.get(session.id)
+			if (entry === undefined || entry.session !== session) {
+				throw new Error(`session "${session.id}" is not live in this store`)
+			}
+			return entry
+		},
+		detachEntered(entry) {
+			if (!liveEntries.has(entry.id)) return
+			liveEntries.delete(entry.id)
+			if (entry.announced) {
+				// The real store emits this; the plugin's own relay is separate.
+				disposed.push(entry.id)
+			}
+		},
+		async flush() { /* nothing buffered in the fake */ },
+	}
+
 	const emitted = []
+	const disposed = []
 	return {
 		attached,
+		liveEntries,
+		disposed,
 		workspaces,
 		emitted,
 		emittedIds: () => emitted.filter((e) => e[0] === 'api-session/removed').map((e) => e[1]),
@@ -192,7 +220,7 @@ function makeCtx(live, agentBacked = live) {
 		// session-backed agent.
 		get: (k) => {
 			if (k === 'workspaceRegistry') return registry
-			if (k === 'sessions') return { get: (id) => (attached.has(id) ? { id } : undefined) }
+			if (k === 'sessions') return store
 			if (k === 'agents') return { get: (id) => (withAgent.has(id) ? { id } : undefined) }
 			return undefined
 		},
@@ -213,7 +241,11 @@ function listSessions(ctx) {
 		const m = /[\\/](--[^\\/]+--)[\\/]session-/.exec(key)
 		if (m !== null) ids.add(key.slice(key.lastIndexOf('/') + 1))
 	}
-	for (const id of ctx.attached) ids.add(id)
+	// The LIVE contribution is read from the store itself, so an eviction
+	// (`detachEntered`) genuinely removes the id from the union. Reading a
+	// separate `attached` set would let the test pass while the real store still
+	// held the session.
+	for (const session of ctx.get('sessions').list()) ids.add(session.id)
 	return [...ids]
 }
 
@@ -255,65 +287,74 @@ check('purge removed the log from disk', !disk.has(`${PROJ_A}/${ENCODE(TARGET)}/
 check('purge removed the cache from disk', !disk.has(`${CACHE}/${TARGET}.json`))
 check('purge left the other session untouched', disk.has(`${PROJ_A}/${ENCODE(OTHER)}/session.v4.jsonl.zstd`))
 
-// THE FIX. The row is hidden because the session joined the archive set, which
-// the sidebar's own visibility filter drops in the default view
-// (`sessionVisible`, dsh-client-ui-workspace client.js:361). This is what makes
-// the row leave immediately WITHOUT a restart, even though the Host still holds
-// the session in memory.
-check('REGRESSION: the deleted session was archived, which hides its row',
-	result.archived === true, JSON.stringify(result))
-check('REGRESSION: the archive membership was KEPT (never released)',
-	ctxA.get('workspaceRegistry').archivedSessionIds.includes(TARGET),
+// THE FIX. The session is evicted from the Host's live store, which is what
+// removes it from the catalog union — and the catalog is what BOTH sidebar views
+// render from. Archiving could never do this: `sessionVisible` shows an archived
+// id in the archived view (`case "only"`), so archiving RELOCATES the row.
+check('REGRESSION: the deleted session was evicted from the live store',
+	result.evicted === true, JSON.stringify(result))
+check('REGRESSION: the store no longer holds the session',
+	ctxA.get('sessions').get(TARGET) === undefined)
+check('REGRESSION: the eviction emitted session/disposed (the harness own path)',
+	ctxA.disposed.includes(TARGET), JSON.stringify(ctxA.disposed))
+check('REGRESSION: the archive membership was RELEASED, not kept',
+	!ctxA.get('workspaceRegistry').archivedSessionIds.includes(TARGET),
 	JSON.stringify(ctxA.get('workspaceRegistry').archivedSessionIds))
-check('REGRESSION: the archive release step was never invoked',
-	!result.released.includes('unarchiveSession'), JSON.stringify(result.released))
+check('REGRESSION: the archive release step ran',
+	result.released.includes('unarchiveSession'), JSON.stringify(result.released))
 
-// ORDERING. `archiveSession` refuses an id it cannot resolve
-// (dsh-workspace/lib/index.js:527 `sessionKnown`), so archiving MUST precede the
-// filesystem delete. Prove it by observing that the session was still findable
-// when the archive call ran.
+// ORDERING. The eviction must run BEFORE the files are removed: `detachEntered`
+// emits `session/disposed`, and a dispose-time flush after the deletion would
+// recreate the log directory. Prove the log was still present when it ran.
 {
 	disk.clear()
 	seed(TARGET)
 	const order = []
 	const ctx = makeCtx([TARGET])
-	const registry = ctx.get('workspaceRegistry')
-	const realArchive = registry.archiveSession.bind(registry)
-	registry.archiveSession = async (id) => {
-		// The log must still exist at this moment, or the real registry would
-		// have thrown and the row would never be hidden.
-		order.push(`archive:logPresent=${disk.has(`${PROJ_A}/${ENCODE(id)}/session.v4.jsonl.zstd`)}`)
-		return realArchive(id)
+	const store = ctx.get('sessions')
+	const realDetach = store.detachEntered.bind(store)
+	store.detachEntered = (entry) => {
+		order.push(`detach:logPresent=${disk.has(`${PROJ_A}/${ENCODE(entry.id)}/session.v4.jsonl.zstd`)}`)
+		return realDetach(entry)
 	}
 	await purgeSession(ctx, TARGET)
-	check('REGRESSION: archive runs BEFORE the log is removed',
-		order.length === 1 && order[0] === 'archive:logPresent=true', JSON.stringify(order))
+	check('REGRESSION: eviction runs BEFORE the log is removed',
+		order.length === 1 && order[0] === 'detach:logPresent=true', JSON.stringify(order))
 }
 
-// A registry that refuses to archive (unknown id) must not break the delete.
+// A store that cannot evict (no such API) must not break the delete, and must
+// report the truth rather than pretending the row left.
 {
 	disk.clear()
 	seed(TARGET)
-	const ctx = makeCtx([]) // not resolvable by the registry
-	const resultUnknown = await purgeSession(ctx, TARGET)
-	check('CONTROL: a refused archive still deletes the files',
-		resultUnknown.removedDirs === 1 && resultUnknown.archived === false,
-		JSON.stringify(resultUnknown))
+	const ctx = makeCtx([TARGET])
+	ctx.get('sessions').detachEntered = undefined
+	const resultNoApi = await purgeSession(ctx, TARGET)
+	check('CONTROL: a store without the eviction API still deletes the files',
+		resultNoApi.removedDirs === 1 && resultNoApi.evicted === false,
+		JSON.stringify(resultNoApi))
+	check('CONTROL: ...and the row is still listed, which is reported honestly',
+		listSessions(ctx).includes(TARGET))
 }
 
-// THE SYMPTOM. The files are gone, so the disk contribution is empty, but the
-// Host store still holds the session, so the union still lists it.
-//
-// This check is EXPECTED TO FAIL while a session is live in the Host. It is the
-// red-capable core of this file: it asserts the behaviour the user reported and
-// the plugin cannot deliver, so the failure is the honest state of affairs
-// rather than a passing test hiding a gap. The plugin's contract is instead to
-// REPORT it (`wasLive`), which the next two checks pin.
+// An idempotent second click on an already-gone session must still evict
+// anything left live, so the stale row can be cleared.
+{
+	disk.clear()
+	const ctx = makeCtx([TARGET])
+	const gone = await purgeSession(ctx, TARGET)
+	check('CONTROL: the idempotent path still evicts a live session',
+		gone.alreadyGone === true && gone.evicted === true, JSON.stringify(gone))
+	check('CONTROL: ...and the row is gone afterwards', !listSessions(ctx).includes(TARGET))
+}
+
+// THE SYMPTOM, NOW FIXED. The files are gone AND the session left the live
+// store, so the catalog union no longer lists it. That union is what BOTH
+// sidebar views render from, so the row is gone everywhere.
 const afterA = listSessions(ctxA)
-check('KNOWN LIMIT: a host-held session is still listed after deletion (see README)',
-	afterA.includes(TARGET),
-	'expected: the Host union re-adds it from live memory on every pull')
-check('the Host reports wasLive so the UI can explain the surviving row',
+check('REGRESSION: the host catalog no longer lists the deleted session',
+	!afterA.includes(TARGET), JSON.stringify(afterA))
+check('the Host still reports wasLive (it was live when the delete started)',
 	result.wasLive === true, JSON.stringify(result))
 check('the Host reports the files really were removed',
 	result.removedDirs === 1 && result.removedCache === true)
@@ -330,33 +371,34 @@ const ctxB = makeCtx([])
 await purgeSession(ctxB, TARGET)
 check('CONTROL: a non-attached deleted session leaves the catalog', !listSessions(ctxB).includes(TARGET))
 
-// B. While the host holds it, the row stays — so "tell the client to drop its
-// reference" cannot be the fix.
+// B. The eviction is what removes the row, so a live session leaves the catalog
+// after the delete. This is the fix: it used to stay, which is the whole bug.
 disk.clear()
 seed(TARGET)
 const ctxC = makeCtx([TARGET])
 await purgeSession(ctxC, TARGET)
-check('CONTROL: while the host still holds it, the row is still listed', listSessions(ctxC).includes(TARGET))
+check('CONTROL: a live deleted session now leaves the catalog',
+	!listSessions(ctxC).includes(TARGET), JSON.stringify(listSessions(ctxC)))
 
-// C. The relay is emitted and is still NOT sufficient. This is exactly the trap
-// the previous fix fell into: it emitted the event, the row came back.
+// C. The relay alone was never sufficient — the previous fix emitted it and the
+// row came back, because the store still held the session. Keep that pinned: the
+// relay must be emitted, AND the eviction is what makes it stick.
 disk.clear()
 seed(TARGET)
 const ctxD = makeCtx([TARGET])
 await purgeSession(ctxD, TARGET)
 check('CONTROL: the removal relay is emitted', ctxD.emittedIds().includes(TARGET))
-check('CONTROL: ...yet the row is still listed (relay alone is insufficient)', listSessions(ctxD).includes(TARGET))
+check('CONTROL: ...and the row is gone because the store was evicted',
+	!listSessions(ctxD).includes(TARGET))
 
-// D. The idempotent path (user clicks a stale row again) must still release
-// registry references, emit the relay, and report wasLive — those are the parts
-// the plugin CAN do even though the row itself cannot be evicted.
+// D. The idempotent path (user clicks a stale row again) must still evict,
+// release registry references, and emit the relay.
 disk.clear()
 const ctxE = makeCtx([TARGET])
 const gone = await purgeSession(ctxE, TARGET)
 check('CONTROL: an already-gone session reports alreadyGone', gone.alreadyGone === true)
 check('CONTROL: ...and still emits the removal relay', ctxE.emittedIds().includes(TARGET))
-check('CONTROL: ...and still reports wasLive so the UI can explain',
-	gone.wasLive === true, JSON.stringify(gone))
+check('CONTROL: ...and still reports wasLive', gone.wasLive === true, JSON.stringify(gone))
 check('CONTROL: ...and still detaches from every workspace',
 	ctxE.workspaces.every((w) => w.detached.has(TARGET)))
 
@@ -369,16 +411,17 @@ check('CONTROL: a session under a different project key is found', !disk.has(`${
 
 // F. The liveness check must consult the SessionStore, not only the Agent
 // registry. A session can be held in the store with no Agent behind it (one
-// attached only to serve a follower), and that session still survives deletion,
-// so an agents-only check would report wasLive:false and the UI would promise a
-// removal that never happens. This is the exact bug that shape would introduce.
+// attached only to serve a follower), and eviction must still reach it — an
+// agents-only check would miss it and leave the row behind.
 disk.clear()
 seed(TARGET)
 const ctxG = makeCtx([TARGET], []) // in the store, but NO agent
 const storeOnly = await purgeSession(ctxG, TARGET)
 check('CONTROL: a store-held session with no Agent is still reported live',
 	storeOnly.wasLive === true, JSON.stringify(storeOnly))
-check('CONTROL: ...and is therefore still listed', listSessions(ctxG).includes(TARGET))
+check('CONTROL: ...and is still evicted, so its row leaves',
+	storeOnly.evicted === true && !listSessions(ctxG).includes(TARGET),
+	JSON.stringify(listSessions(ctxG)))
 
 console.log('')
 const failed = results.filter((r) => !r.ok)

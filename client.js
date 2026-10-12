@@ -438,10 +438,14 @@ window.__ModuleLoader__.load({
 						}
 						setDeleting(false)
 						requestStore.set(null)
-						// The Host said the session was still held in memory, so
-						// its row comes back on the next pull no matter what the
-						// Client does. Say so instead of leaving a dead row.
-						if (!removed && result?.wasLive === true) noticeStore.set(request.sessionId)
+						// The row could not be removed AND the Host could not evict
+						// the session from its live store, so the catalog union will
+						// keep re-listing it. Say so instead of leaving a dead row.
+						// When `evicted` is true the row is genuinely gone and no
+						// notice is warranted.
+						if (!removed && result?.evicted !== true && result?.wasLive === true) {
+							noticeStore.set(request.sessionId)
+						}
 					})
 					.catch((reason) => {
 						setDeleting(false)
@@ -752,39 +756,26 @@ window.__ModuleLoader__.load({
 					// A composition without the Controller refreshes later instead.
 				}
 
-				// Re-assert the archive membership locally. The Host archived this
-				// session before destroying it, and that membership is what hides
-				// the row (`sessionVisible` in dsh-client-ui-workspace
-				// client.js:361: `case "default": return !archived.has(session.id)`).
-				// The Workspace `follow` stream would deliver the same set a moment
-				// later, but installing it here makes the row leave on this tick
-				// rather than whenever the frame lands.
-				//
-				// Safe after the delete: `workspaceRegistry.archiveSession` returns
-				// early when the id is already archived (`dsh-workspace/lib/index.js:526`)
-				// BEFORE its `sessionKnown` check on the next line, so the call is
-				// idempotent and cannot fail merely because the log is now gone.
-				// It also calls `clearMain()` when this was the session on screen,
-				// which covers the case where no replacement could be found.
-				if (result?.archived !== false) {
-					try {
-						await uiWorkspace?.archiveSession?.(sessionId)
-					} catch {
-						// Not archived and no longer findable, or no such service:
-						// the visibility check below still reports the truth.
-					}
-				}
+				// Deliberately NOT calling `uiWorkspace.archiveSession()` here.
+				// Archiving is not hiding: the sidebar renders the ARCHIVED view
+				// from the same catalog filtered by `archived.has(id)`
+				// (`case "only"` in `sessionVisible`, dsh-client-ui-workspace
+				// client.js:363). Archiving therefore RELOCATES the row into the
+				// archived section instead of removing it, which is exactly the
+				// reported bug. The Host evicts the session from its live store
+				// instead, so the id leaves the catalog and disappears from every
+				// view at once.
 
-				// Re-pull so the catalog reflects the deletion, then judge success by
-				// VISIBILITY rather than by catalog membership. A live Host session
-				// is re-listed on every pull (`SessionCorpus.listSessions()` unions
-				// live memory over disk), so its row can remain in the catalog while
-				// being invisible — which is the outcome that actually matters.
+				// Re-pull so the catalog reflects the eviction, then judge success by
+				// catalog membership. This is the right test now: the Host has
+				// evicted the session, so the catalog no longer lists it — and the
+				// catalog is what BOTH the default and the archived view render
+				// from, so leaving it is what removes the row everywhere.
 				for (let attempt = 0; attempt < 4; attempt++) {
 					await sessions?.refresh?.()
-					if (rowIsHidden(ctx, sessionId)) return true
+					if (rowIsGone(ctx, sessionId)) return true
 				}
-				return rowIsHidden(ctx, sessionId)
+				return rowIsGone(ctx, sessionId)
 			} catch (reason) {
 				// Settling is cosmetic: the deletion already happened, so a
 				// failure here must not be reported as a failed deletion.
@@ -794,27 +785,26 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * Whether a session's row is no longer shown in the sidebar.
+		 * Whether a session's row has left the catalog entirely.
 		 *
-		 * Two independent reasons make a row invisible, and either is success:
+		 * This is the only condition that removes a row from BOTH sidebar views,
+		 * because both render from the same catalog and differ only in how they
+		 * filter it by the archive set:
 		 *
-		 * 1. The id is gone from the catalog entirely (a cold session: the Host
-		 *    stopped listing it once its files went).
-		 * 2. The id is in the registry's archive set, which the sidebar's own
-		 *    visibility filter drops in the default view — this is the case a
-		 *    still-live Host session lands in.
+		 *     case "default": return !archived.has(session.id)   // archived => hidden
+		 *     case "only":    return  archived.has(session.id)   // archived => shown
 		 *
-		 * Checking only (1) would report failure for every live session even
-		 * though the user cannot see it, which is what made the previous version
-		 * raise a "restart to clear it" notice it did not need.
+		 * No single archive membership satisfies both, so "gone from the catalog"
+		 * is the property to assert. The Host makes it true by evicting the
+		 * session from its `SessionStore`, which is what stops the catalog union
+		 * (`persisted ∪ live`, dsh-session-query/lib/index.js:95-116) from
+		 * re-listing it.
 		 *
 		 * @param ctx - the Client plugin context.
 		 * @param sessionId - the session that was deleted.
-		 * @returns whether the row is hidden.
+		 * @returns whether the id has left the catalog.
 		 */
-		function rowIsHidden(ctx, sessionId) {
-			const archived = ctx.get('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds
-			if (Array.isArray(archived) && archived.includes(sessionId)) return true
+		function rowIsGone(ctx, sessionId) {
 			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 

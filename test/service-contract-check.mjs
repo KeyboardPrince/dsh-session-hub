@@ -55,45 +55,60 @@ check('sessions.refresh() is single-flight (settle must re-pull)',
 // 2. WHY archive-first works: the sidebar hides archived rows
 // ---------------------------------------------------------------------------
 
-// This is the load-bearing fact behind the whole fix. `sessionVisible` is the
-// sidebar's own visibility rule, and in the default filter an archived id is
-// NOT rendered — so adding the session to the archive set removes its row at
-// once, even while the Host still holds the session in memory.
-check('REGRESSION: the sidebar hides an archived row in the default filter',
+// ---------------------------------------------------------------------------
+// 2. WHY ARCHIVING IS NOT THE FIX: it RELOCATES the row
+// ---------------------------------------------------------------------------
+//
+// The sidebar renders every view from ONE catalog, filtered by the archive set.
+// The default filter hides an archived id and the archived filter SHOWS it, so
+// no single membership can hide a row from both views. An archived session is
+// therefore moved into the archived section, not removed — which is exactly the
+// reported bug ("点击删除会归档，点击删除归档也没用").
+check('REGRESSION: the default filter hides an archived id',
 	/function sessionVisible\(session, current, archived, archivedFilter\)\s*\{[\s\S]{0,400}?case "default": return !archived\.has\(session\.id\)/.test(uiWorkspace))
+check('REGRESSION: the ARCHIVED filter SHOWS an archived id (so archiving relocates, never hides)',
+	/function sessionVisible\([\s\S]{0,500}?case "only": return archived\.has\(session\.id\)/.test(uiWorkspace))
 check('the sidebar also hides subagent rows (Side Chat threads are subagent-origin)',
 	/function sessionVisible\([\s\S]{0,200}?if \(session\.origin === "subagent"\) return false/.test(uiWorkspace))
 
 // ---------------------------------------------------------------------------
-// 3. WHY archive must come FIRST: the registry refuses an unresolvable id
+// 3. WHY EVICTION IS THE FIX: the catalog is what both views render from
 // ---------------------------------------------------------------------------
-
-check('REGRESSION: archiveSession refuses a session it cannot resolve',
-	/archiveSession\(sessionId, options = \{\}\)\s*\{[\s\S]{0,400}?if \(!await this\.sessionKnown\(sessionId\)\) throw/.test(workspace))
-check('REGRESSION: an already-archived id resolves before the existence check',
-	/archiveSession\(sessionId, options = \{\}\)\s*\{\s*return this\.enqueueOperation\(async \(\) => \{\s*if \(this\.requireState\(\)\.archivedSessionIds\.includes\(sessionId\)\) return;/.test(workspace))
-check('archiving also drops the pin in the same write',
-	/archivedSessionIds: \[\.\.\.state\.archivedSessionIds, sessionId\],\s*pinnedSessionIds: state\.pinnedSessionIds\.filter/.test(workspace))
+//
+// `SessionStore` owns the only removal site in the codebase, and its two public
+// methods make eviction reachable from a plugin.
+check('REGRESSION: detachEntered is the only store.delete site',
+	/detachEntered\(entry\)\s*\{[\s\S]{0,260}?this\.store\.delete\(entry\.id\)/.test(sessionStore))
+check('REGRESSION: detachEntered emits session/disposed (the harness own removal path)',
+	/detachEntered\(entry\)\s*\{[\s\S]{0,300}?if \(entry\.announced\) this\.emitDisposed\(entry\)/.test(sessionStore))
+check('REGRESSION: liveEntryFor is the public accessor eviction needs',
+	/liveEntryFor\(session\)\s*\{[\s\S]{0,200}?return entry/.test(sessionStore))
+check('the store also exposes flush (a dispose-time write can recreate the log)',
+	/async flush\(session\)\s*\{/.test(sessionStore))
 check('unarchiveSession runs no existence check (so a stale id can still be cleared)',
 	/unarchiveSession\(sessionId\)\s*\{\s*return this\.enqueueOperation\(async \(\) => \{\s*const state = this\.requireState\(\)/.test(workspace))
 
 // ---------------------------------------------------------------------------
-// 4. The plugin's own archive-first contract
+// 4. The plugin's own eviction contract
 // ---------------------------------------------------------------------------
 
-check('the Host archives the session before deleting',
-	/const archived = await archiveForRemoval\(ctx, sessionId\)/.test(hosted))
-check('the Host never unarchives the deleted session',
-	!/registry\.unarchiveSession\(/.test(code(hosted)) && !/'unarchiveSession'/.test(code(hosted)))
-check('the Host reports whether the archive succeeded',
-	/return \{ sessionId, removedDirs, removedCache, archived,/.test(hosted))
-check('the settle re-asserts the archive so the row leaves at once',
-	/uiWorkspace\?\.archiveSession\?\.\(sessionId\)/.test(client))
-check('the settle NEVER unarchives (that would put the row back)',
-	!/uiWorkspace[\s\S]{0,40}?\.unarchiveSession\?\.\(sessionId\)/.test(code(client)))
-check('the settle judges success by visibility, not catalog membership',
-	/function rowIsHidden\(ctx, sessionId\)/.test(client)
-	&& /archived\.includes\(sessionId\)\) return true/.test(client))
+check('the Host evicts the session from the live store',
+	/await evictFromLiveStore\(ctx, sessionId\)/.test(hosted))
+check('the Host flushes before evicting (a dispose-time write can recreate the log)',
+	/async function evictFromLiveStore[\s\S]{0,900}?await store\.flush\(session\)/.test(hosted))
+check('the Host evicts via liveEntryFor + detachEntered',
+	/store\.liveEntryFor\(session\)/.test(hosted) && /store\.detachEntered\(entry\)/.test(hosted))
+check('the Host reports the eviction outcome',
+	/evicted: eviction\.evicted, eviction: eviction\.reason/.test(hosted))
+check('REGRESSION: the Host no longer archives on the delete path',
+	!/archiveForRemoval/.test(code(hosted)) && !/registry\.archiveSession\(/.test(code(hosted)))
+check('REGRESSION: the Host RELEASES the archive membership (keeping it leaves an archived row)',
+	/for \(const method of \['unarchiveSession', 'unpinSession'\]\)/.test(hosted))
+check('REGRESSION: the settle never archives (that would RELOCATE the row)',
+	!/uiWorkspace\?\.archiveSession\?\.\(sessionId\)/.test(code(client)))
+check('the settle judges success by catalog membership',
+	/function rowIsGone\(ctx, sessionId\)/.test(client)
+	&& /byId\?\.\[sessionId\] === undefined/.test(client))
 
 // ---------------------------------------------------------------------------
 // 5. The remaining removal plumbing

@@ -80,6 +80,30 @@ const { apply } = await import('../index.js')
 
 let route
 const registryCalls = []
+const disposed = []
+/**
+ * The fake `SessionStore` for the throwaway id. Modelled on the real eviction
+ * API (`dsh-session/lib/index.js`): `liveEntryFor` returns the entry or throws,
+ * and `detachEntered` is the only removal site.
+ */
+const liveEntries = new Map([[TARGET, { id: TARGET, session: { id: TARGET }, announced: true }]])
+const sessionsStore = {
+	get: (id) => (liveEntries.has(id) ? liveEntries.get(id).session : undefined),
+	list: () => [...liveEntries.values()].map((entry) => entry.session),
+	liveEntryFor(session) {
+		const entry = liveEntries.get(session.id)
+		if (entry === undefined || entry.session !== session) {
+			throw new Error(`session "${session.id}" is not live in this store`)
+		}
+		return entry
+	},
+	detachEntered(entry) {
+		if (!liveEntries.has(entry.id)) return
+		liveEntries.delete(entry.id)
+		if (entry.announced) disposed.push(entry.id)
+	},
+	async flush() { /* nothing buffered */ },
+}
 const ctx = {
 	effect: (fn) => { fn(); return () => {} },
 	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
@@ -88,14 +112,13 @@ const ctx = {
 			// Stubbed so no user state is written; the file path logic under test
 			// is the session directory and the projection cache.
 			return {
-				// Mirrors the real registry: an id it cannot resolve is refused, so
-				// this stub models a session that IS resolvable.
 				archiveSession: async (id) => { registryCalls.push(['archive', id]) },
 				unarchiveSession: async (id) => { registryCalls.push(['unarchive', id]) },
 				unpinSession: async (id) => { registryCalls.push(['unpin', id]) },
 			}
 		}
 		if (name === 'agents') return { get: () => undefined }
+		if (name === 'sessions') return sessionsStore
 		return undefined
 	},
 	waterfall: async (_event, _payload, fallback) => fallback(),
@@ -115,11 +138,13 @@ const payload = await response.json()
 check('purge returned success', response.status === 200 && payload.ok === true, JSON.stringify(payload))
 check('reported removing exactly one directory', payload.removedDirs === 1, `removedDirs=${payload.removedDirs}`)
 check('reported removing the cache file', payload.removedCache === true)
-check('reported archiving the session (which hides its row)', payload.archived === true, JSON.stringify(payload))
-check('archived it and released the pin, and NEVER unarchived',
-	registryCalls.some(([m]) => m === 'archive')
+check('reported evicting the session from the live store', payload.evicted === true, JSON.stringify(payload))
+check('the store no longer holds the throwaway session', sessionsStore.get(TARGET) === undefined)
+check('the eviction emitted session/disposed', disposed.includes(TARGET), JSON.stringify(disposed))
+check('released the archive + pin records, and NEVER archived it',
+	registryCalls.some(([m]) => m === 'unarchive')
 	&& registryCalls.some(([m]) => m === 'unpin')
-	&& !registryCalls.some(([m]) => m === 'unarchive'),
+	&& !registryCalls.some(([m]) => m === 'archive'),
 	JSON.stringify(registryCalls))
 
 // --- The target is gone -----------------------------------------------------

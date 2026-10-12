@@ -259,11 +259,11 @@ const makeWorkspaces = (archivedSessionIds = []) => ({
 // ---------------------------------------------------------------------------
 
 {
-	// The Host archives the session before destroying it, and that archive
-	// membership is what hides the row (`sessionVisible` in
-	// dsh-client-ui-workspace client.js:361 returns false for an archived id in
-	// the default view). The settle step must therefore NEVER unarchive it —
-	// doing so put the row straight back, which is the "变为未分组" symptom.
+	// Archiving is NOT hiding. The sidebar renders the ARCHIVED view from the
+	// same catalog filtered by `archived.has(id)` (`case "only"` in
+	// `sessionVisible`), so archiving RELOCATES the row into the archived
+	// section instead of removing it — the "点击删除会归档" symptom. The Host
+	// evicts the session instead, so the settle must never archive.
 	const sessions = makeSessions({ deleted: DELETED, others: [OTHER_SAME_CWD] })
 	const calls = { unarchive: [], archive: [] }
 	const uiWorkspace = {
@@ -273,57 +273,18 @@ const makeWorkspaces = (archivedSessionIds = []) => ({
 		archiveSession: async (id) => { calls.archive.push(id) },
 	}
 	const settle = settleOf({ sessions, uiWorkspace })
-	await settle(DELETED.sessionId, { ok: true, archived: true })
+	await settle(DELETED.sessionId, { ok: true, evicted: true })
 
-	check('REGRESSION: the settle step never unarchives the deleted session',
-		calls.unarchive.length === 0, `unarchive=${JSON.stringify(calls.unarchive)}`)
-	check('the settle step re-asserts the archive locally so the row leaves at once',
-		calls.archive.length === 1 && calls.archive[0] === DELETED.sessionId,
-		`archive=${JSON.stringify(calls.archive)}`)
-}
-
-{
-	// A composition whose archive re-assert rejects must still settle, and must
-	// still drop the row through the catalog pull.
-	const sessions = makeSessions({ deleted: DELETED, others: [OTHER_SAME_CWD] })
-	const settle = settleOf({
-		sessions,
-		uiWorkspace: {
-			startSession: () => { throw new Error('startSession must never be called') },
-			openSession: () => {},
-			archiveSession: () => Promise.reject(new Error('not archived')),
-		},
-	})
-	let threw = null
-	try { await settle(DELETED.sessionId, { ok: true, archived: true }) } catch (reason) { threw = reason }
-	check('a rejected archive re-assert does not fail the deletion', threw === null, String(threw))
-	check('a rejected archive re-assert still drops the row', sessions.present() === false)
-}
-
-{
-	// The archive re-assert must be skipped when the Host could not archive.
-	// Otherwise the settle would ask the registry to archive an id it has
-	// already refused, and a failure there would be misleading.
-	const sessions = makeSessions({ deleted: DELETED, others: [OTHER_SAME_CWD] })
-	const calls = { archive: [] }
-	const settle = settleOf({
-		sessions,
-		uiWorkspace: {
-			startSession: () => { throw new Error('startSession must never be called') },
-			openSession: () => {},
-			archiveSession: async (id) => { calls.archive.push(id) },
-		},
-	})
-	await settle(DELETED.sessionId, { ok: true, archived: false })
-	check('a Host that could not archive skips the local re-assert',
+	check('REGRESSION: the settle never archives (that would RELOCATE the row)',
 		calls.archive.length === 0, `archive=${JSON.stringify(calls.archive)}`)
+	check('REGRESSION: the settle never unarchives either (the Host owns that set)',
+		calls.unarchive.length === 0, `unarchive=${JSON.stringify(calls.unarchive)}`)
 }
 
 {
-	// A LIVE Host session stays in the catalog on every pull, but its row is
-	// hidden by the archive filter. Success must therefore be judged by
-	// VISIBILITY, not by catalog membership — judging by membership is what made
-	// the previous version raise a "restart to clear it" notice it did not need.
+	// A LIVE Host session the Host could NOT evict stays in the catalog on every
+	// pull. Success must then be reported as failure, so the UI can say so
+	// instead of pretending the row left.
 	const sessions = makeSessions({ deleted: DELETED, others: [OTHER_SAME_CWD] })
 	sessions.keepListed(DELETED.sessionId) // the Host re-lists it, as live memory does
 	const settle = settleOf({
@@ -331,14 +292,27 @@ const makeWorkspaces = (archivedSessionIds = []) => ({
 		uiWorkspace: {
 			startSession: () => { throw new Error('startSession must never be called') },
 			openSession: () => {},
-			archiveSession: async () => {},
 		},
-		// The archive set now holds the id, which is what the sidebar filters on.
-		workspaces: makeWorkspaces([DELETED.sessionId]),
 	})
-	const removed = await settle(DELETED.sessionId, { ok: true, archived: true })
-	check('a host-held session still counts as removed once its row is hidden',
-		removed === true, String(removed))
+	const removed = await settle(DELETED.sessionId, { ok: true, evicted: false, wasLive: true })
+	check('REGRESSION: an unevictable session is reported as NOT removed',
+		removed === false, String(removed))
+}
+
+{
+	// The mirror case: once the Host evicts, the id leaves the catalog and the
+	// settle reports success with no notice.
+	const sessions = makeSessions({ deleted: DELETED, others: [OTHER_SAME_CWD] })
+	const settle = settleOf({
+		sessions,
+		uiWorkspace: {
+			startSession: () => { throw new Error('startSession must never be called') },
+			openSession: () => {},
+		},
+	})
+	const removed = await settle(DELETED.sessionId, { ok: true, evicted: true, wasLive: true })
+	check('an evicted session is reported as removed', removed === true, String(removed))
+	check('...and it is gone from the catalog', sessions.present() === false)
 }
 
 // ---------------------------------------------------------------------------
