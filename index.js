@@ -1202,12 +1202,23 @@ async function readBody(request) {
 /**
  * Resolve a trash entry id to its directory, refusing anything outside the root.
  *
+ * `isSessionId` alone is not enough: its character class accepts dots, so `'..'`
+ * and `'.'` pass it and then collapse when joined onto the trash root, landing on
+ * `<DSH_HOME>` itself. The containment check is what actually keeps a crafted id
+ * inside the trash, and it must run here rather than only at the delete site —
+ * restore resolves ids through this same door.
+ *
  * @param entryId - the untrusted entry id.
  * @returns the absolute entry directory.
  */
 function trashEntryFor(entryId) {
 	if (!isSessionId(entryId)) throw badRequest('请求缺少合法的 entryId。')
-	return join(trashRoot(), entryId)
+	const root = trashRoot()
+	const entryDir = join(root, entryId)
+	if (!entryDir.startsWith(root + '/') && !entryDir.startsWith(root + '\\')) {
+		throw badRequest('回收站记录路径不合法。')
+	}
+	return entryDir
 }
 
 /**

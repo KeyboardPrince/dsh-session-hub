@@ -102,7 +102,11 @@ const hostAnswers = {}
 globalThis.fetch = async (route, init) => {
 	const body = JSON.parse(init.body)
 	requests.push({ route, body })
-	const answer = hostAnswers[body.action]
+	// The one-row delete has its own route and carries no `action`; everything
+	// else is multiplexed through the management route by action name.
+	const answer = body.action === undefined && String(route).endsWith('.delete')
+		? hostAnswers.singleDelete
+		: hostAnswers[body.action]
 	if (answer === undefined) throw new Error('unexpected Host call: ' + body.action)
 	const payload = typeof answer === 'function' ? answer(body) : answer
 	if (payload instanceof Error) {
@@ -375,7 +379,14 @@ const hostList = {
 	sessions: [
 		{ sessionId: 'session-test', cwd: 'C:/work', createdAt: 1000, sizeBytes: 2048, live: false, orphan: false },
 		{ sessionId: 'session-orphan', cwd: 'C:/work', createdAt: 900, sizeBytes: 512, live: false, orphan: true, origin: 'subagent', parentSession: 'session-gone' },
-		{ sessionId: 'session-live', cwd: 'C:/work', createdAt: 800, sizeBytes: 64, live: true, orphan: false },
+		// A subagent whose parent is still there: it is a subagent but NOT an
+		// orphan, so it is the only row that can show the orphan badge is keyed on
+		// the orphan flag rather than on `origin === 'subagent'`.
+		{ sessionId: 'session-child', cwd: 'C:/work', createdAt: 850, sizeBytes: 128, live: false, orphan: false, origin: 'subagent', parentSession: 'session-test' },
+		// A cwd of its own, so a path-shaped query has exactly one row to match:
+		// every other row shares `C:/work`, which would make a path assertion
+		// pass even for an implementation that only matched titles.
+		{ sessionId: 'session-live', cwd: 'C:/spike-project', createdAt: 800, sizeBytes: 64, live: true, orphan: false },
 	],
 	annotations: { 'session-test': { tags: ['work'], note: 'note', priority: 2 } },
 	settings: { autoCleanDays: 7 },
@@ -384,6 +395,8 @@ const hostList = {
 hostAnswers.list = hostList
 hostAnswers.deleteMany = { results: [{ sessionId: 'session-test', ok: true }], total: 1, failed: 0, succeeded: 1 }
 hostAnswers.delete = { sessionId: 'session-test', trashed: true, removedDirs: 1 }
+// The single-row route carries no action, so it gets its own answer slot.
+hostAnswers.singleDelete = { sessionId: 'session-orphan', trashed: true, removedDirs: 1 }
 hostAnswers.annotate = { sessionId: 'session-test', annotation: { tags: ['work'], note: 'note', priority: 2 } }
 hostAnswers.restore = { sessionId: 'session-trashed' }
 hostAnswers.purgeTrash = { removed: true }
@@ -441,6 +454,10 @@ check('the page offers every column header', ['选择', '会话', '占用', '创
 	.every((label) => loaded.text.includes(label)), loaded.text.slice(0, 400))
 check('the trash table offers restore and permanent delete', loaded.text.includes('恢复') && loaded.text.includes('彻底删除'))
 check('the retention window is shown', loaded.text.includes('回收站保留天数'))
+// The label says the setting exists; this says the STORED value reached the
+// field. Asserting only the label let `days: 0` pass.
+const numberInput = loaded.els.find((el) => el.type === 'input' && el.props?.type === 'number')
+check('the retention field carries the stored window', numberInput?.props?.value === '7', String(numberInput?.props?.value))
 
 /** Whether an exact string is rendered anywhere on the page. */
 function rendersText(els, text) {
@@ -457,12 +474,54 @@ toggles[0]?.props?.onChange({ target: { checked: true } })
 const withSubagents = renderPanel()
 check('asking for subagents reveals the orphan', rendersText(withSubagents.els, '孤儿会话') && withSubagents.text.includes('孤儿'))
 
+// Badges are keyed per flag, not per row kind. Two subagents are now on the
+// page (session-orphan, session-child) but only one of them is an orphan, and
+// only one row of any kind is live — so a badge that fired on the wrong
+// predicate would render too many of itself.
+const badgeCount = (els, label) => els.filter((el) => el.props?.children === label).length
+check('the orphan badge appears on the orphan and nowhere else', badgeCount(withSubagents.els, '孤儿') === 1,
+	`orphan badges=${badgeCount(withSubagents.els, '孤儿')}`)
+check('every subagent row is badged as a subagent', badgeCount(withSubagents.els, '子代理') === 2,
+	`subagent badges=${badgeCount(withSubagents.els, '子代理')}`)
+check('the live badge appears on the live row and nowhere else', badgeCount(withSubagents.els, '运行中') === 1,
+	`live badges=${badgeCount(withSubagents.els, '运行中')}`)
+
+// Each filter must actually narrow the rows, not merely render a control.
+// Only an assertion about the resulting row set can catch a filter that ignores
+// its own value.
+const selectBy = (els, label) => els.find((el) => el.type === 'select' && el.props?.['aria-label'] === label)
+const tagSelect = selectBy(withSubagents.els, '标签')
+check('the page offers a tag dropdown', tagSelect !== undefined)
+tagSelect?.props?.onChange({ target: { value: 'work' } })
+const tagFiltered = renderPanel()
+check('picking a tag keeps only the rows carrying it',
+	rendersText(tagFiltered.els, '示例会话') && !rendersText(tagFiltered.els, '孤儿会话'), tagFiltered.text.slice(0, 200))
+tagSelect?.props?.onChange({ target: { value: '' } })
+
+const prioritySelect = selectBy(renderPanel().els, '优先级')
+prioritySelect?.props?.onChange({ target: { value: '2' } })
+const priorityFiltered = renderPanel()
+check('picking a priority keeps only the rows at it',
+	rendersText(priorityFiltered.els, '示例会话') && !rendersText(priorityFiltered.els, '孤儿会话'),
+	priorityFiltered.text.slice(0, 200))
+prioritySelect?.props?.onChange({ target: { value: '' } })
+
+// The orphans-only toggle is the second checkbox in the toolbar (the first is
+// the subagent toggle, which is already on).
+const orphansToggle = renderPanel().els
+	.filter((el) => el.type === 'input' && el.props?.type === 'checkbox' && el.props?.['aria-label'] === undefined)[1]
+orphansToggle?.props?.onChange({ target: { checked: true } })
+const orphansOnly = renderPanel()
+check('the orphans-only toggle drops the rows whose parent is still there',
+	rendersText(orphansOnly.els, '孤儿会话') && !rendersText(orphansOnly.els, '示例会话'), orphansOnly.text.slice(0, 200))
+orphansToggle?.props?.onChange({ target: { checked: false } })
+
 // Selecting and trashing a batch: one Host call, and the row is settled.
 const selectAll = button(withSubagents.els, '全选')
 check('the page offers select-all', selectAll !== undefined)
 selectAll?.props?.onClick()
 const afterSelect = renderPanel()
-check('select-all skips the running row, which cannot be trashed', afterSelect.text.includes('已选 2 个'), afterSelect.text.slice(0, 200))
+check('select-all skips the running row, which cannot be trashed', afterSelect.text.includes('已选 3 个'), afterSelect.text.slice(0, 200))
 
 const trashButton = button(afterSelect.els, '把选中的移到回收站')
 check('the page offers a batch trash button', trashButton !== undefined,
@@ -471,10 +530,54 @@ await trashButton?.props?.onClick()
 await drain()
 const batchRequest = requests.find((r) => r.body.action === 'deleteMany')
 check('the batch is sent as one Host call', batchRequest !== undefined, JSON.stringify(requests.map((r) => r.body.action)))
-check('the batch carries exactly the selected ids', JSON.stringify(batchRequest?.body?.sessionIds) === '["session-orphan","session-test"]'
-	|| JSON.stringify(batchRequest?.body?.sessionIds) === '["session-test","session-orphan"]', JSON.stringify(batchRequest?.body?.sessionIds))
+const batchIds = batchRequest?.body?.sessionIds ?? []
+check('the batch carries exactly the selected ids',
+	['session-test', 'session-orphan', 'session-child'].every((id) => batchIds.includes(id)) && batchIds.length === 3,
+	JSON.stringify(batchIds))
 check('a trashed row is dropped from the Client catalog too', removedIds.includes('session-test'), JSON.stringify(removedIds))
 check('the batch result is reported on the page', renderPanel().text.includes('成功 1 个，失败 0 个'), renderPanel().text.slice(0, 200))
+
+// The row-level button is a second, independent path to the Host: it must send
+// its own request and settle that one row, not merely repeat the batch.
+{
+	const before = removedIds.length
+	const rowButton = button(renderPanel().els, '移到回收站')
+	check('each row offers its own trash button', rowButton !== undefined,
+		JSON.stringify(panelButtons(renderPanel().els).map((el) => el.props?.children)))
+	await rowButton?.props?.onClick()
+	await drain()
+	const single = requests.filter((r) => r.body.action === undefined)
+	check('the row button posts a single delete for that row',
+		single.length > 0 && typeof single[single.length - 1].body.sessionId === 'string',
+		JSON.stringify(single.map((r) => r.body.sessionId)))
+	const settled = single[single.length - 1]?.body.sessionId
+	check('the row button settles the very row it posted',
+		removedIds.length > before && removedIds[removedIds.length - 1] === settled, JSON.stringify(removedIds))
+}
+
+// The search box is a behaviour, not just a rendered input: typing a title must
+// actually narrow the table. Asserting only that the box exists let a filter
+// that ignored its own query pass.
+const searchBox = renderPanel().els.find((el) => el.type === 'input' && el.props?.type === 'search')
+check('the page has a search box', searchBox !== undefined)
+searchBox?.props?.onChange({ target: { value: '示例' } })
+const searched = renderPanel()
+check('typing a title narrows the table to that row',
+	rendersText(searched.els, '示例会话') && !rendersText(searched.els, '孤儿会话') && searched.text.includes('共 1 个'),
+	searched.text.slice(0, 300))
+searchBox?.props?.onChange({ target: { value: '绝不会匹配的字符串' } })
+check('a query that matches nothing empties the table', renderPanel().text.includes('没有符合条件'), renderPanel().text.slice(0, 200))
+// Title-only matching would pass the two checks above, so the path and the id
+// each get a query that only they can satisfy.
+searchBox?.props?.onChange({ target: { value: 'spike-project' } })
+const byPath = renderPanel()
+check('a query matches the working directory too',
+	rendersText(byPath.els, '运行中') && !rendersText(byPath.els, '示例会话'), byPath.text.slice(0, 300))
+searchBox?.props?.onChange({ target: { value: 'session-child' } })
+const byId = renderPanel()
+check('a query matches the session id too',
+	rendersText(byId.els, 'session-child') && !rendersText(byId.els, '示例会话'), byId.text.slice(0, 300))
+searchBox?.props?.onChange({ target: { value: '' } })
 
 // Annotations go to the plugin's own Host state, not to a session log.
 await panelInjected.annotate('session-test', { tags: ['work'], note: 'n', priority: 1 })

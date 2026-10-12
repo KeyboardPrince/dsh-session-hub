@@ -427,33 +427,51 @@ check('clearing every field removes the annotation', cleared.annotation?.tags?.l
 	JSON.parse(await readFile(stateFile, 'utf8')).annotations?.[S2] === undefined, JSON.stringify(cleared))
 
 // 11e. Restore. This is the whole reason the delete stopped being permanent.
-res = await api({ action: 'restore', entryId: childEntry.entryId })
+// `childEntry` is absent when the cascade did not run, so this must degrade to a
+// failing assertion rather than a TypeError — a crash hides the score, and the
+// score is what red-verification compares.
+res = await api({ action: 'restore', entryId: childEntry?.entryId })
 const restored = await res.json()
 check('restore puts the session back at its original path',
 	res.status === 200 && restored.restoredDir === join(HOME, 'sessions', PROJECT_DIR, S3),
-	JSON.stringify(restored))
+	`status ${res.status} ${JSON.stringify(restored)}`)
 check('restore brings the log bytes back',
 	existsSync(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd')))
 check('restore brings the projection cache back',
 	existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`)))
 check('restore consumes the trash entry instead of copying it',
-	!existsSync(childEntry.entryDir), childEntry.entryId)
+	childEntry !== undefined && !existsSync(childEntry.entryDir), String(childEntry?.entryId))
 
 // Restoring onto an occupied path would merge two sessions' logs: refuse.
 // The parent's own original directory is recreated, so its entry cannot go back.
 const parentEntry = await entryFor(S1)
-await mkdir(parentEntry.manifest.originalDir, { recursive: true })
-res = await api({ action: 'restore', entryId: parentEntry.entryId })
+await mkdir(parentEntry?.manifest?.originalDir ?? join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
+res = await api({ action: 'restore', entryId: parentEntry?.entryId })
 check('restore refuses when the original path is occupied', res.status === 409,
 	`status ${res.status}`)
 check('the occupied-path refusal left the trash entry intact',
-	existsSync(parentEntry.entryDir), parentEntry.entryId)
+	parentEntry !== undefined && existsSync(parentEntry.entryDir), String(parentEntry?.entryId))
 
 // A crafted entry id must not name a directory outside the trash root.
 res = await api({ action: 'purgeTrash', entryId: '../../evil' })
 check('a traversal-shaped entry id is refused', res.status === 400, `status ${res.status}`)
 res = await api({ action: 'restore', entryId: '../state.json' })
 check('a traversal-shaped restore id is refused', res.status !== 200, `status ${res.status}`)
+
+// `'../../evil'` is rejected upstream by `isSessionId`, so it never reaches the
+// fence inside `purgeTrashEntry` — asserting only that string tests the wrong
+// guard. `'..'` is the id that DOES survive `isSessionId` (`^[A-Za-z0-9._-]+$`
+// happily matches dots) and resolves to `<DSH_HOME>` itself once joined onto
+// the trash root. Without the fence that is a recursive delete of the entire
+// harness home, so this is the string the assertion has to use.
+res = await api({ action: 'purgeTrash', entryId: '..' })
+check('a bare `..` entry id is refused by the fence itself', res.status === 400, `status ${res.status}`)
+check('the fence stopped it before anything was removed', existsSync(join(HOME, 'sessions')) && existsSync(TRASH),
+	`home sessions=${existsSync(join(HOME, 'sessions'))} trash=${existsSync(TRASH)}`)
+res = await api({ action: 'restore', entryId: '..' })
+check('a bare `..` restore id is refused too', res.status === 400, `status ${res.status}`)
+res = await api({ action: 'purgeTrash', entryId: '.' })
+check('a bare `.` entry id is refused', res.status === 400, `status ${res.status}`)
 
 // 11f. Permanent deletion of one entry, then of everything left.
 res = await api({ action: 'purgeTrash', entryId: parentEntry.entryId })
@@ -470,12 +488,22 @@ for (const id of [B1, B2, B3]) {
 	await mkdir(join(HOME, 'sessions', PROJECT_DIR, id), { recursive: true })
 	await writeFile(join(HOME, 'sessions', PROJECT_DIR, id, 'session.v4.jsonl.zstd'), `log-${id}`)
 }
-res = await api({ action: 'deleteMany', sessionIds: [B1, B2, B3, '../../evil', B1] })
+// S6 is a subagent whose parent (S4) is still stored, so it survives every
+// earlier delete and the guard refuses it. It sits in the MIDDLE of the batch on
+// purpose: a per-row failure that really happens is the only thing that can show
+// the batch continues past one. Without a failing row here, "keeps going" was
+// asserted against a batch in which nothing ever failed.
+res = await api({ action: 'deleteMany', sessionIds: [B1, S6, B2, B3, '../../evil', B1] })
 const batch = await res.json()
 check('batch delete reports a per-row outcome', res.status === 200 && Array.isArray(batch.results),
 	JSON.stringify(batch).slice(0, 160))
 check('REGRESSION: a batch keeps going after a bad row',
 	batch.results?.filter((r) => r.ok === true).length >= 3, JSON.stringify(batch.results))
+check('REGRESSION: a refused row is recorded, not thrown',
+	batch.results?.some((r) => r.sessionId === S6 && r.ok === false && r.code === 'subagent-session'),
+	JSON.stringify(batch.results))
+check('the rows after the refused one were still processed',
+	batch.results?.some((r) => r.sessionId === B3 && r.ok === true), JSON.stringify(batch.results))
 check('the batch totals match the rows', batch.total === batch.results.length &&
 	batch.succeeded + batch.failed === batch.total, JSON.stringify({ t: batch.total, s: batch.succeeded, f: batch.failed }))
 check('every valid session in the batch reached the trash',

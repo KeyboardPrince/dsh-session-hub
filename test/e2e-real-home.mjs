@@ -27,6 +27,13 @@ const WORKSPACE_JSON = join(HOME, 'storages', 'workspace.json')
 // The trash is a SIBLING of `sessions/`, so it is invisible to `census()` — and
 // therefore has to be tracked here explicitly or a run would leave bytes behind.
 const TRASH_DIR = join(HOME, '.dsh-purge-trash')
+// The plugin must place the trash beside `sessions/`, and a red-verification run
+// deliberately breaks that to confirm the suites notice. When it does, the
+// throwaway is swept into a trash root INSIDE `sessions/` instead — where the
+// cleanup guard below would not look. Track every place this run's invented id
+// could possibly land, not just the location a correct build uses, or a failing
+// mutation leaks a synthetic directory into the user's real home.
+const TRASH_DIRS = [TRASH_DIR, join(ROOT, '.dsh-purge-trash')]
 
 // This test deliberately runs against the live home so it can prove no real
 // session changes; the guard documents that opt-in explicitly.
@@ -233,18 +240,20 @@ if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
 }
 // The trash is outside `census()`'s reach, so a run that trashed but never
 // reclaimed would leak a directory here on every invocation. Remove every
-// entry this test's invented id could own.
-if (existsSync(TRASH_DIR)) {
-	for (const entry of await readdir(TRASH_DIR, { withFileTypes: true })) {
+// entry this test's invented id could own — from every location a build might
+// have chosen, including the in-`sessions/` one a broken build would use.
+for (const dir of TRASH_DIRS) {
+	if (!existsSync(dir)) continue
+	for (const entry of await readdir(dir, { withFileTypes: true })) {
 		if (entry.isDirectory() && entry.name.includes(SYNTHETIC_MARKER)) {
-			await rm(join(TRASH_DIR, entry.name), { recursive: true, force: true })
+			await rm(join(dir, entry.name), { recursive: true, force: true })
 			console.log('(cleaned up a leftover trash entry)')
 		}
 	}
 	// Leave no empty trash root behind either: the directory itself is state
 	// this test must not create for the user.
-	const rest = await readdir(TRASH_DIR)
-	if (rest.length === 0) await rm(TRASH_DIR, { recursive: true, force: true })
+	const rest = await readdir(dir)
+	if (rest.length === 0) await rm(dir, { recursive: true, force: true })
 }
 
 const failed = results.filter((r) => !r.ok)
