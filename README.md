@@ -231,7 +231,7 @@ client.js           客户端半：菜单行 + 确认弹窗 + 设置页「会话
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
 test/               十个自测套件 + 两个工具模块（guard.mjs 护栏、read-shipped.mjs 直读 asar）
-.scratch/           wayfinder 地图与决策工单
+.scratch/           决策工单（dsh-purge/）+ 变红验证工具（其它探针脚本已 .gitignore）
 ```
 
 客户端半是**纯 JavaScript、无需构建**：宿主直接原样把 `client.js` 发给浏览器。它不 import 任何
@@ -426,3 +426,14 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 
 本插件的决策过程（含被否决的备选与未决问题）见 `.scratch/dsh-purge/map.md`；
 术语定义见 `GLOSSARY.md`。
+
+复现上面那两张表只要两条命令（都在 `.scratch/` 里，已随仓库提交）：
+
+```powershell
+node .scratch/run-all.mjs          # 跑全部十个套件，末行 ALL GREEN
+node .scratch/redverify-all.mjs    # 37 个变异逐个注入，末行 caught=37 missed=0
+```
+
+`.scratch/check-anchors.mjs` 是给变红验证自身的护栏：每个注入锚点必须在源码里**恰好命中一次**，
+锚点悄悄失配会让「已捕获」变成假象。其余约 180 个一次性探针脚本与 asar dump 已被
+`.scratch/.gitignore` 排除——它们的价值在打印出来的那一刻就用完了，不该进仓库。
