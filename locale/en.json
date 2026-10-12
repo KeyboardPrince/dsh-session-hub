@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Purge session (dsh-purge)",
-    "description": "Adds Delete session / Delete archive at the bottom of a session row's \"...\" menu, permanently removing that conversation after a second confirmation."
+    "title": "Session trash (dsh-purge)",
+    "description": "Adds Move to trash at the bottom of a session row's \"...\" menu, plus a Session manager page in Settings: batch cleanup, trash restore, byte sizes, search, tags, notes and priorities."
   }
 }

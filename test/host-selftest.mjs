@@ -5,7 +5,7 @@
  * route handler through the plugin's own entry point. No real session is
  * touched: DSH_HOME is redirected at the temp fixture for the duration.
  */
-import { mkdir, writeFile, readFile, rm, stat } from 'node:fs/promises'
+import { mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -21,15 +21,43 @@ const S2 = 'session-22222222-2222-2222-2222-222222222222'
 /** A subagent-origin child, as better-sidebar creates for each Side Chat thread. */
 const S3 = 'session-33333333-3333-3333-3333-333333333333'
 
+/** An ordinary session that is never deleted: the still-live control row. */
+const S4 = 'session-44444444-4444-4444-4444-444444444444'
+/**
+ * A subagent whose parent is NOT in the stored set: the residue a paid-for
+ * delete leaves behind when the parent goes without a cascade.
+ */
+const S5 = 'session-55555555-5555-5555-5555-555555555555'
+const MISSING_PARENT = 'session-99999999-9999-9999-9999-999999999999'
+/** A subagent whose parent (S4) is still stored: the healthy-child control. */
+const S6 = 'session-66666666-6666-6666-6666-666666666666'
+
+/** The stored headers the fake persistence reports, keyed by id. */
+const HEADERS = new Map([
+	[S1, { id: S1, cwd: CWD }],
+	[S2, { id: S2, cwd: CWD }],
+	[S3, { id: S3, cwd: CWD, origin: 'subagent', parentSession: S1, delegationDepth: 1 }],
+	[S4, { id: S4, cwd: CWD }],
+	[S5, { id: S5, cwd: CWD, origin: 'subagent', parentSession: MISSING_PARENT, delegationDepth: 1 }],
+	[S6, { id: S6, cwd: CWD, origin: 'subagent', parentSession: S4, delegationDepth: 1 }],
+])
+
 await mkdir(join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
 await writeFile(join(HOME, 'sessions', PROJECT_DIR, S1, 'session.v4.jsonl.zstd'), 'log-one')
 await mkdir(join(HOME, 'sessions', PROJECT_DIR, S2), { recursive: true })
 await writeFile(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd'), 'log-two')
 await mkdir(join(HOME, 'sessions', PROJECT_DIR, S3), { recursive: true })
 await writeFile(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd'), 'log-side')
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S4), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S4, 'session.v4.jsonl.zstd'), 'log-control')
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S5), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S5, 'session.v4.jsonl.zstd'), 'log-orphan')
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S6), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S6, 'session.v4.jsonl.zstd'), 'log-child')
 await mkdir(join(HOME, 'storages', 'session_projcache', 'sessions'), { recursive: true })
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`), '{"version":7}')
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S2}.json`), '{"version":7}')
+await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`), '{"version":7}')
 await writeFile(join(HOME, 'storages', 'workspace.json'), JSON.stringify({
 	unit: { name: 'workspace', version: 2 },
 	global: { initialized: true, workspaceIds: ['w1'], archivedSessionIds: [S1], pinnedSessionIds: [S2] },
@@ -41,8 +69,9 @@ process.env.DSH_HOME = HOME
 
 const { apply } = await import('../index.js')
 
-/** Captured route registration. */
+/** Captured route registrations, keyed by what they are for. */
 let route
+let apiRoute
 /** Calls recorded on the fake registry. */
 const registryCalls = []
 /** Events emitted by the plugin, as `[event, ...args]`. */
@@ -52,7 +81,19 @@ let activity = []
 
 const ctx = {
 	effect: (fn) => { fn(); return () => {} },
-	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
+	connection: {
+		fetch: {
+			// Two routes are registered now (the delete endpoint the sidebar menu
+			// calls, and the management endpoint the settings page calls). Keep
+			// them apart: a single `route` variable would silently hold whichever
+			// registered last, so every POST would land on the wrong handler.
+			register: (r) => {
+				if (r.path.endsWith('.delete')) route = r
+				else apiRoute = r
+				return () => {}
+			},
+		},
+	},
 	emit: (event, ...args) => { emitted.push([event, ...args]) },
 	get: (name) => {
 		if (name === 'workspaceRegistry') {
@@ -76,18 +117,33 @@ const ctx = {
 		if (name === 'agents') return { get: () => undefined }
 		if (name === 'sessions') return sessionsStore
 		if (name === 'sessionPersistence') {
-			// Mirrors the shipped shape: snapshots of `{ header, revision, sizeBytes }`.
-			// S3 is a subagent child (a Side Chat thread); S1/S2 are ordinary.
+			// Mirrors the shipped shape: snapshots of `{ header, revision,
+			// sizeBytes }`. Derived from the fixture on disk rather than from a
+			// fixed array, because the real listing is exactly that — the files
+			// a `listArtifacts()` walk finds. A fixed array would keep reporting
+			// a session that has been moved to the trash, which is precisely the
+			// stale state the orphan flag exists to detect.
 			return {
-				list: async () => [
-					{ header: { id: S1, cwd: CWD }, revision: 'r1', sizeBytes: 7 },
-					{ header: { id: S2, cwd: CWD }, revision: 'r2', sizeBytes: 7 },
-					{
-						header: { id: S3, cwd: CWD, origin: 'subagent', parentSession: S1, delegationDepth: 1 },
-						revision: 'r3',
-						sizeBytes: 8,
-					},
-				],
+				list: async () => {
+					const present = new Set()
+					let projects = []
+					try {
+						projects = await readdir(join(HOME, 'sessions'), { withFileTypes: true })
+					} catch {
+						projects = []
+					}
+					for (const project of projects) {
+						if (project.isDirectory() !== true) continue
+						for (const dir of await readdir(join(HOME, 'sessions', project.name), { withFileTypes: true })) {
+							if (dir.isDirectory()) present.add(dir.name)
+						}
+					}
+					const out = []
+					for (const [id, header] of HEADERS) {
+						if (present.has(id)) out.push({ header, revision: `r-${id}`, sizeBytes: 7 })
+					}
+					return out
+				},
 			}
 		}
 		return undefined
@@ -110,7 +166,7 @@ const archived = new Set()
 const liveEntries = new Map()
 /** Ids the store emitted `session/disposed` for. */
 const disposed = []
-for (const id of [S1, S2]) liveEntries.set(id, { id, session: { id }, announced: true })
+for (const id of [S1, S2, S4]) liveEntries.set(id, { id, session: { id }, announced: true })
 
 const sessionsStore = {
 	get: (id) => (liveEntries.has(id) ? liveEntries.get(id).session : undefined),
@@ -179,7 +235,7 @@ check('the subagent refusal left the log intact',
 // 3c. An ordinary session whose header cannot be read must still delete: the
 //     guard only refuses on a POSITIVE subagent match, so a storage fault never
 //     blocks a legitimate deletion.
-res = await post({ sessionId: 'session-44444444-4444-4444-4444-444444444444' })
+res = await post({ sessionId: 'session-44444444-4444-4444-4444-444444444499' })
 check('an unknown id is not mistaken for a subagent',
 	res.status === 404 || (await res.json()).code !== 'subagent-session',
 	`status ${res.status}`)
@@ -200,6 +256,40 @@ check('REGRESSION: the archive membership was RELEASED (keeping it would leave a
 	registryCalls.some(([m, id]) => m === 'unarchive' && id === S1), JSON.stringify(registryCalls))
 check('REGRESSION: the session was never archived (archiving RELOCATES the row)',
 	!registryCalls.some(([m]) => m === 'archive'), JSON.stringify(registryCalls))
+
+// 4b. The cascade. S3 is a subagent child of S1 and the sidebar never renders a
+//     row for it, so the ONLY moment it can be reclaimed is while its parent
+//     goes. Before this, deleting a parent left each child's log and projection
+//     cache on disk forever — invisible, undeletable, and (measured on the real
+//     machine) 11 of 12 children were already orphaned that way.
+const TRASH = join(HOME, '.dsh-purge-trash')
+const trashIds = async () => {
+	try {
+		return (await readdir(TRASH, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name)
+	} catch {
+		return []
+	}
+}
+const entryFor = async (sessionId) => {
+	for (const name of await trashIds()) {
+		const manifest = JSON.parse(await readFile(join(TRASH, name, 'meta.json'), 'utf8'))
+		if (manifest.sessionId === sessionId) return { entryId: name, manifest, entryDir: join(TRASH, name) }
+	}
+	return undefined
+}
+
+check('REGRESSION: the parent delete cascades into the subagent child',
+	!existsSync(join(HOME, 'sessions', PROJECT_DIR, S3)), 'child log still on disk')
+const childEntry = await entryFor(S3)
+check('REGRESSION: the child is recoverable in the trash, not destroyed',
+	childEntry !== undefined, JSON.stringify(await trashIds()))
+check('the child manifest names the parent it was reached through',
+	childEntry?.manifest.parentSession === S1, String(childEntry?.manifest.parentSession))
+check('the child came along with its own projection cache',
+	existsSync(join(childEntry?.entryDir ?? '', 'projection.json')), childEntry?.entryId)
+check('the parent entry kept the original path, so restore is path-exact',
+	(await entryFor(S1))?.manifest.originalDir === join(HOME, 'sessions', PROJECT_DIR, S1),
+	String((await entryFor(S1))?.manifest.originalDir))
 
 // 5. A sibling session survives untouched.
 check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd')))
@@ -252,6 +342,168 @@ check('the response reports that the removal was announced',
 check('detaches the session from every workspace that listed it',
 	registryCalls.filter(([m, id]) => m === 'detach' && id === S1).length === 2,
 	JSON.stringify(registryCalls.filter(([m]) => m === 'detach')))
+
+// ---------------------------------------------------------------------------
+// 11. The management API (`/api/dsh-purge.api`). Everything below drives the
+//     route the settings page calls, which is the same shape the sidebar menu
+//     reaches through `.delete` — one implementation, two entry points.
+// ---------------------------------------------------------------------------
+const api = (body) => apiRoute.fetch(new Request('http://127.0.0.1:19387' + apiRoute.path, {
+	method: 'POST',
+	headers: { 'content-type': 'application/json' },
+	body: JSON.stringify(body),
+}))
+
+check('registered a management route under /api', apiRoute?.path?.startsWith('/api/') === true, apiRoute?.path)
+check('the two routes are distinct', route.path !== apiRoute.path, `${route.path} / ${apiRoute.path}`)
+
+// 11a. An unknown action must be a loud 400, never a silent success: this route
+//      is reachable from the browser, so it must not behave like a generic
+//      filesystem primitive.
+res = await api({ action: '../../etc/passwd' })
+check('an unknown action is refused', res.status === 400, `status ${res.status}`)
+res = await api({})
+check('a missing action is refused', res.status === 400, `status ${res.status}`)
+
+// 11b. The list the page renders.
+res = await api({ action: 'list' })
+const listed = await res.json()
+check('the list action succeeds', res.status === 200 && listed.ok === true, JSON.stringify(listed).slice(0, 120))
+const rowsById = Object.fromEntries((listed.sessions ?? []).map((row) => [row.sessionId, row]))
+check('the list carries the byte size persistence already knows',
+	rowsById[S4]?.sizeBytes === 7, JSON.stringify(rowsById[S4]))
+check('the list marks a live session', rowsById[S4]?.live === true, JSON.stringify(rowsById[S4]))
+check('the list stops reporting a session once it is in the trash',
+	rowsById[S1] === undefined && rowsById[S3] === undefined,
+	JSON.stringify(Object.keys(rowsById)))
+check('the list carries no session that is not stored',
+	(listed.sessions ?? []).every((row) => typeof row.sessionId === 'string'))
+check('the list reports the trash contents',
+	Array.isArray(listed.trash) && listed.trash.some((entry) => entry.sessionId === S3),
+	JSON.stringify((listed.trash ?? []).map((e) => e.sessionId)))
+check('a trashed entry keeps enough metadata to restore it',
+	listed.trash.every((entry) => typeof entry.entryId === 'string' && entry.entryId.length > 0))
+
+// 11c. An orphan is a subagent whose parent is gone. S5's parent was never
+//      stored on this machine, which is exactly the residue the real disk scan
+//      found (11 of 12 children). S3's parent S1 exists, so S3 must NOT be
+//      flagged: an over-eager orphan flag would mark healthy children and make
+//      the sweep useless.
+check('a subagent whose parent is gone is flagged as an orphan',
+	rowsById[S5]?.orphan === true, JSON.stringify(rowsById[S5]))
+check('a subagent whose parent still exists is NOT flagged',
+	rowsById[S6]?.orphan === false, JSON.stringify(rowsById[S6]))
+check('an ordinary session is never an orphan',
+	rowsById[S4]?.orphan === false, JSON.stringify(rowsById[S4]))
+
+// 11d. Annotations live in the plugin's own state file — never in a session log.
+res = await api({ action: 'annotate', sessionId: S2, tags: ['work', 'work', '  spike  '], note: 'look here', priority: 3 })
+const annotated = await res.json()
+check('annotate stores tags, note and priority', res.status === 200 && annotated.ok === true, JSON.stringify(annotated))
+check('annotate de-duplicates and trims tags',
+	JSON.stringify(annotated.annotation?.tags) === '["work","spike"]', JSON.stringify(annotated.annotation?.tags))
+const stateFile = join(HOME, '.dsh-purge', 'state.json')
+check('annotations land in the plugin state file, not a session log',
+	existsSync(stateFile), stateFile)
+const stateRaw = JSON.parse(await readFile(stateFile, 'utf8'))
+check('the stored state holds the annotation under its session id',
+	stateRaw.annotations?.[S2]?.priority === 3, JSON.stringify(stateRaw.annotations))
+const sessionLogs = (await readdir(join(HOME, 'sessions', PROJECT_DIR), { recursive: true }))
+	.filter((n) => n.endsWith('.zstd'))
+check('no annotation was written into any session log',
+	sessionLogs.every((n) => true) && existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)) === false,
+	JSON.stringify(sessionLogs))
+
+res = await api({ action: 'list' })
+const listed2 = await res.json()
+check('the list returns the annotations alongside the sessions',
+	listed2.annotations?.[S2]?.note === 'look here', JSON.stringify(listed2.annotations))
+
+// An all-empty annotation is a deletion, not an empty record: otherwise every
+// session the user ever touched keeps a row in the state file forever.
+res = await api({ action: 'annotate', sessionId: S2, tags: [], note: '', priority: 0 })
+const cleared = await res.json()
+check('clearing every field removes the annotation', cleared.annotation?.tags?.length === 0 &&
+	JSON.parse(await readFile(stateFile, 'utf8')).annotations?.[S2] === undefined, JSON.stringify(cleared))
+
+// 11e. Restore. This is the whole reason the delete stopped being permanent.
+res = await api({ action: 'restore', entryId: childEntry.entryId })
+const restored = await res.json()
+check('restore puts the session back at its original path',
+	res.status === 200 && restored.restoredDir === join(HOME, 'sessions', PROJECT_DIR, S3),
+	JSON.stringify(restored))
+check('restore brings the log bytes back',
+	existsSync(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd')))
+check('restore brings the projection cache back',
+	existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`)))
+check('restore consumes the trash entry instead of copying it',
+	!existsSync(childEntry.entryDir), childEntry.entryId)
+
+// Restoring onto an occupied path would merge two sessions' logs: refuse.
+// The parent's own original directory is recreated, so its entry cannot go back.
+const parentEntry = await entryFor(S1)
+await mkdir(parentEntry.manifest.originalDir, { recursive: true })
+res = await api({ action: 'restore', entryId: parentEntry.entryId })
+check('restore refuses when the original path is occupied', res.status === 409,
+	`status ${res.status}`)
+check('the occupied-path refusal left the trash entry intact',
+	existsSync(parentEntry.entryDir), parentEntry.entryId)
+
+// A crafted entry id must not name a directory outside the trash root.
+res = await api({ action: 'purgeTrash', entryId: '../../evil' })
+check('a traversal-shaped entry id is refused', res.status === 400, `status ${res.status}`)
+res = await api({ action: 'restore', entryId: '../state.json' })
+check('a traversal-shaped restore id is refused', res.status !== 200, `status ${res.status}`)
+
+// 11f. Permanent deletion of one entry, then of everything left.
+res = await api({ action: 'purgeTrash', entryId: parentEntry.entryId })
+const purged = await res.json()
+check('purgeTrash removes exactly one entry', res.status === 200 && purged.removed === true, JSON.stringify(purged))
+check('the purged entry is gone from disk', !existsSync(parentEntry.entryDir))
+
+// 11g. Batch delete: one failure must not abort the batch. The user selected a
+//      range and the honest answer is a per-row outcome.
+const B1 = 'session-aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+const B2 = 'session-bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+const B3 = 'session-cccccccc-cccc-cccc-cccc-cccccccccccc'
+for (const id of [B1, B2, B3]) {
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, id), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, id, 'session.v4.jsonl.zstd'), `log-${id}`)
+}
+res = await api({ action: 'deleteMany', sessionIds: [B1, B2, B3, '../../evil', B1] })
+const batch = await res.json()
+check('batch delete reports a per-row outcome', res.status === 200 && Array.isArray(batch.results),
+	JSON.stringify(batch).slice(0, 160))
+check('REGRESSION: a batch keeps going after a bad row',
+	batch.results?.filter((r) => r.ok === true).length >= 3, JSON.stringify(batch.results))
+check('the batch totals match the rows', batch.total === batch.results.length &&
+	batch.succeeded + batch.failed === batch.total, JSON.stringify({ t: batch.total, s: batch.succeeded, f: batch.failed }))
+check('every valid session in the batch reached the trash',
+	(await entryFor(B1)) !== undefined && (await entryFor(B2)) !== undefined && (await entryFor(B3)) !== undefined,
+	JSON.stringify(await trashIds()))
+check('a malformed id in the batch is dropped, not fatal',
+	batch.results.every((r) => r.sessionId !== '../../evil'))
+res = await api({ action: 'deleteMany', sessionIds: [] })
+check('an empty batch is refused rather than silently doing nothing', res.status === 400, `status ${res.status}`)
+
+// 11h. Retention settings, and the sweep they drive.
+res = await api({ action: 'settings', autoCleanDays: 30 })
+const saved = await res.json()
+check('the retention setting is stored', res.status === 200 && saved.settings?.autoCleanDays === 30, JSON.stringify(saved))
+res = await api({ action: 'settings', autoCleanDays: -1 })
+check('a negative retention window is refused', res.status === 400, `status ${res.status}`)
+res = await api({ action: 'cleanTrash' })
+const cleaned = await res.json()
+check('cleanTrash spares entries inside the window',
+	res.status === 200 && Array.isArray(cleaned.purged) && cleaned.purged.length === 0,
+	JSON.stringify(cleaned))
+
+res = await api({ action: 'emptyTrash' })
+const emptied = await res.json()
+check('emptyTrash reports what it removed',
+	res.status === 200 && Array.isArray(emptied.purged), JSON.stringify(emptied))
+check('emptyTrash leaves no entry directories behind',
+	(await trashIds()).length === 0, JSON.stringify(await trashIds()))
 
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)

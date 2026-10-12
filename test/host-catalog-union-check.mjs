@@ -129,17 +129,82 @@ async function rm(p) {
 	for (const key of [...disk]) if (key === p || key.startsWith(prefix)) disk.delete(key)
 }
 
+/** Fake `mkdir`: the fake filesystem only materializes paths that hold files. */
+async function mkdir() { /* directories are implied by the files under them */ }
+
+/** `node:path.dirname` for the fake filesystem's POSIX-shaped paths. */
+const DIRNAME = (p) => {
+	const at = p.lastIndexOf('/')
+	return at <= 0 ? '/' : p.slice(0, at)
+}
+
+/** Fake `rename`: re-root every key beneath `from` under `to`. */
+async function rename(from, to) {
+	const prefix = from + '/'
+	const moves = []
+	for (const key of disk) {
+		if (key === from) moves.push([key, to])
+		else if (key.startsWith(prefix)) moves.push([key, to + key.slice(from.length)])
+	}
+	if (moves.length === 0) throw ENOENT
+	for (const [key] of moves) disk.delete(key)
+	for (const [key, next] of moves) disk.add(next)
+}
+
+/** Fake `cp` (recursive): copy every key beneath `from` to `to`. */
+async function cp(from, to) {
+	const prefix = from + '/'
+	const copies = []
+	for (const key of disk) {
+		if (key === from) copies.push([key, to])
+		else if (key.startsWith(prefix)) copies.push([key, to + key.slice(from.length)])
+	}
+	if (copies.length === 0) throw ENOENT
+	for (const [, next] of copies) disk.add(next)
+}
+
+/** Bytes written through the fake `writeFile`. */
+const fakeFiles = new Map()
+
+/** Fake `readFile`: the only files this test reads are trash manifests. */
+async function readFileFake(p) {
+	for (const key of disk) {
+		if (key !== p) continue
+		return fakeFiles.get(key) ?? '{}'
+	}
+	throw ENOENT
+}
+
+/** Fake `writeFile`: records the bytes so a manifest can be read back. */
+async function writeFileFake(p, data) {
+	disk.add(p)
+	fakeFiles.set(p, String(data))
+}
+
 const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath',
-	'findSessionDirs', 'exists', 'removeIfPresent', 'sessionActivity', 'isLive',
-	'sessionHeader', 'refuseSubagent', 'evictFromLiveStore', 'releaseRegistryReferences',
-	'announceRemoval', 'purgeSession']
+	'trashRoot', 'stateDir', 'trashEntryDir', 'findSessionDirs', 'exists', 'removeIfPresent',
+	'movePath', 'readTrashManifest', 'listTrashEntries', 'statePath', 'emptyState', 'readState',
+	'writeState', 'annotationFor', 'sessionActivity', 'isLive', 'sessionHeader', 'refuseSubagent',
+	'evictFromLiveStore', 'releaseRegistryReferences', 'announceRemoval', 'findSubagentDescendants',
+	'trashSession', 'purgeSession']
 const body = names.map((n) => extractFunction(source, n)).join('\n\n')
+
+// The extracted functions read two module-level constants that live outside any
+// function body, so they are re-declared here from the source of truth: pulling
+// the literal out of index.js keeps this test from drifting if either is renamed.
+const literal = (name) => {
+	const match = new RegExp(`const ${name} = '([^']+)'`).exec(source)
+	if (match === null) throw new Error(`cannot find const ${name} in index.js`)
+	return match[1]
+}
+const CONSTANTS = `const TRASH_DIR_NAME = ${JSON.stringify(literal('TRASH_DIR_NAME'))}\n`
+	+ `const STATE_DIR_NAME = ${JSON.stringify(literal('STATE_DIR_NAME'))}\n`
 
 // eslint-disable-next-line no-new-func
 const { purgeSession } = new Function(
-	'readdir', 'rm', 'stat', 'homedir', 'join', 'resolve',
-	`${body}\nreturn { purgeSession }`,
-)(readdir, rm, stat, () => '/home/u', J, J)
+	'readdir', 'rm', 'stat', 'homedir', 'join', 'resolve', 'cp', 'mkdir', 'readFile', 'rename', 'writeFile', 'dirname',
+	`${CONSTANTS}${body}\nreturn { purgeSession }`,
+)(readdir, rm, stat, () => '/home/u', J, J, cp, mkdir, readFileFake, rename, writeFileFake, DIRNAME)
 // ---------------------------------------------------------------------------
 // Host context + the real catalog union
 // ---------------------------------------------------------------------------

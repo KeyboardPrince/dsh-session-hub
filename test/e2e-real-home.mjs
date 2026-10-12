@@ -24,6 +24,9 @@ const HOME = resolve(process.env.DSH_HOME ?? join(homedir(), '.dsh'))
 const ROOT = join(HOME, 'sessions')
 const CACHE_DIR = join(HOME, 'storages', 'session_projcache', 'sessions')
 const WORKSPACE_JSON = join(HOME, 'storages', 'workspace.json')
+// The trash is a SIBLING of `sessions/`, so it is invisible to `census()` — and
+// therefore has to be tracked here explicitly or a run would leave bytes behind.
+const TRASH_DIR = join(HOME, '.dsh-purge-trash')
 
 // This test deliberately runs against the live home so it can prove no real
 // session changes; the guard documents that opt-in explicitly.
@@ -79,6 +82,7 @@ check('throwaway cache file created', existsSync(TARGET_CACHE))
 const { apply } = await import('../index.js')
 
 let route
+let apiRoute
 const registryCalls = []
 const disposed = []
 /**
@@ -106,7 +110,15 @@ const sessionsStore = {
 }
 const ctx = {
 	effect: (fn) => { fn(); return () => {} },
-	connection: { fetch: { register: (r) => { route = r; return () => {} } } },
+	connection: {
+		fetch: {
+			register: (r) => {
+				if (r.path.endsWith('.delete')) route = r
+				else apiRoute = r
+				return () => {}
+			},
+		},
+	},
 	get: (name) => {
 		if (name === 'workspaceRegistry') {
 			// Stubbed so no user state is written; the file path logic under test
@@ -125,9 +137,16 @@ const ctx = {
 }
 
 apply(ctx)
-check('plugin registered its route', route !== undefined, route?.path)
+check('plugin registered its delete route', route !== undefined, route?.path)
+check('plugin registered its management route', apiRoute !== undefined, apiRoute?.path)
 
 const call = (body) => route.fetch(new Request(`http://127.0.0.1:19387${route.path}`, {
+	method: 'POST',
+	headers: { 'content-type': 'application/json' },
+	body: JSON.stringify(body),
+}))
+
+const apiFetch = (body) => apiRoute.fetch(new Request(`http://127.0.0.1:19387${apiRoute.path}`, {
 	method: 'POST',
 	headers: { 'content-type': 'application/json' },
 	body: JSON.stringify(body),
@@ -147,9 +166,45 @@ check('released the archive + pin records, and NEVER archived it',
 	&& !registryCalls.some(([m]) => m === 'archive'),
 	JSON.stringify(registryCalls))
 
-// --- The target is gone -----------------------------------------------------
-check('throwaway session directory deleted', !existsSync(TARGET_DIR))
-check('throwaway cache file deleted', !existsSync(TARGET_CACHE))
+// --- The target is gone from its original home, and recoverable ------------
+check('throwaway session directory vacated', !existsSync(TARGET_DIR))
+check('throwaway cache file vacated', !existsSync(TARGET_CACHE))
+
+// The move, not the destroy, is what the user asked for: the bytes must still
+// exist somewhere this test can find and reclaim, or "undo" would be a lie.
+const trashEntries = existsSync(TRASH_DIR)
+	? (await readdir(TRASH_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
+	: []
+const ourEntry = trashEntries.find((name) => name.includes(SYNTHETIC_MARKER))
+check('the trashed session is recoverable under the trash root', ourEntry !== undefined,
+	`trash=${JSON.stringify(trashEntries)}`)
+if (ourEntry !== undefined) {
+	const entryDir = join(TRASH_DIR, ourEntry)
+	check('the trashed session kept its log bytes',
+		existsSync(join(entryDir, 'session', 'session.v4.jsonl.zstd')))
+	check('the trashed session kept its projection cache',
+		existsSync(join(entryDir, 'projection.json')))
+	check('the trash entry records where it came from',
+		existsSync(join(entryDir, 'meta.json'))
+		&& JSON.parse(await readFile(join(entryDir, 'meta.json'), 'utf8')).originalDir === TARGET_DIR)
+}
+
+// --- Restore puts it back exactly where it was -----------------------------
+// This is the half of "undo" that has to work against production layout: the
+// directory must land back under its ORIGINAL project key, which the backend
+// never exposes and which only the manifest knows.
+if (ourEntry !== undefined) {
+	const restoreResponse = await apiFetch({ action: 'restore', entryId: ourEntry })
+	const restored = await restoreResponse.json()
+	check('restore returned success', restoreResponse.status === 200 && restored.ok === true,
+		JSON.stringify(restored))
+	check('restore put the session directory back at its original path', existsSync(TARGET_DIR))
+	check('restore put the projection cache back', existsSync(TARGET_CACHE))
+	check('restore emptied the trash entry', !existsSync(join(TRASH_DIR, ourEntry)))
+
+	// Re-trash it so the cleanup guard below has a single known shape to remove.
+	await apiFetch({ action: 'delete', sessionId: TARGET })
+}
 
 // --- Everything else is untouched ------------------------------------------
 const after = await census()
@@ -175,6 +230,21 @@ if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
 	await rm(TARGET_DIR, { recursive: true, force: true })
 	await rm(TARGET_CACHE, { force: true })
 	console.log('(cleaned up a leftover throwaway target)')
+}
+// The trash is outside `census()`'s reach, so a run that trashed but never
+// reclaimed would leak a directory here on every invocation. Remove every
+// entry this test's invented id could own.
+if (existsSync(TRASH_DIR)) {
+	for (const entry of await readdir(TRASH_DIR, { withFileTypes: true })) {
+		if (entry.isDirectory() && entry.name.includes(SYNTHETIC_MARKER)) {
+			await rm(join(TRASH_DIR, entry.name), { recursive: true, force: true })
+			console.log('(cleaned up a leftover trash entry)')
+		}
+	}
+	// Leave no empty trash root behind either: the directory itself is state
+	// this test must not create for the user.
+	const rest = await readdir(TRASH_DIR)
+	if (rest.length === 0) await rm(TRASH_DIR, { recursive: true, force: true })
 }
 
 const failed = results.filter((r) => !r.ok)

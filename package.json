@@ -2,7 +2,7 @@
   "name": "@local/dsh-purge",
   "version": "1.0.0",
   "private": true,
-  "description": "Permanently delete DSH conversations and archived conversations from the session row menu",
+  "description": "Move DSH conversations to a recoverable trash from the session row menu, with batch delete, tags, notes, priorities and byte sizes on a settings page",
   "type": "module",
   "icon": "./icon.svg",
   "exports": {
