@@ -15,4 +15,5 @@
 !redverify-all.mjs
 !redverify-extra.mjs
 !check-anchors.mjs
+!fix-eol.mjs
 !.gitignore

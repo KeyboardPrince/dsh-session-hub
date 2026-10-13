@@ -1,16 +1,13 @@
 /**
  * dsh-purge — Client half.
  *
- * Adds two rows to the bottom of a session row's "..." menu
- * (`sidebar.workspaces.session.menu.item`, after the shipped archive row at
- * 400): "move to trash" for that one session, and "manage in bulk", which
- * opens a dialog for ticking several sessions at once and for the trash
- * itself. Every row that acts on the catalog opens a dialog from a shared
- * store; nothing deletes anything for good except the trash actions.
+ * Adds one row to the bottom of a session row's "..." menu
+ * (`sidebar.workspaces.session.menu.item`, order 500, after the shipped
+ * archive row at 400) and one confirmation dialog.
  *
  * Two structural facts drive the shape of this file:
  *
- * 1. A dialog cannot live inside the menu row. The row unmounts with the
+ * 1. The dialog cannot live inside the menu row. The row unmounts with the
  *    menu (the shipped source says so outright: "The dialog lives outside the
  *    row menu because the row unmounts with the menu"), so the row only writes
  *    a request into a shared store and a separate `shell.overlay` entry
@@ -30,7 +27,7 @@ window.__ModuleLoader__.load({
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
-		const { Fragment, useEffect, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
+		const { Fragment, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
 
 		/** Must equal the package name: the loader keys the factory by it. */
 		const PLUGIN_ID = '@local/dsh-purge'
@@ -39,8 +36,6 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-purge.delete'
-		/** Host route for everything the management dialog needs. */
-		const API_ROUTE = 'api/dsh-purge.api'
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -108,15 +103,6 @@ window.__ModuleLoader__.load({
 				h('path', { key: 0, d: 'M2.5 2.5L13.5 13.5', stroke: 'currentColor' }),
 				h('path', { key: 1, d: 'M13.5 2.5L2.5 13.5', stroke: 'currentColor' }),
 			])
-		}
-
-		/** Checkbox-list glyph for the bulk-management row. */
-		function ListIcon() {
-			const rows = [
-				'M2.5 4.5H4.5', 'M2.5 8H4.5', 'M2.5 11.5H4.5',
-				'M6.5 4.5H13.5', 'M6.5 8H13.5', 'M6.5 11.5H13.5',
-			]
-			return icon16(rows.map((d, i) => h('path', { key: i, d, stroke: 'currentColor' })))
 		}
 
 		// ---------------------------------------------------------------------
@@ -277,21 +263,19 @@ window.__ModuleLoader__.load({
 		 * @param props.description - optional lead paragraph.
 		 * @param props.children - optional body.
 		 * @param props.footer - optional footer actions.
-		 * @param props.wide - use the wider dialog for a list.
 		 * @returns the dialog, or null.
 		 */
-		function PurgeModal({ open, onClose, title, closeLabel, description, children, footer, wide }) {
+		function PurgeModal({ open, onClose, title, closeLabel, description, children, footer }) {
 			const dialogRef = useRef(null)
 			// Called before the early return so hook order stays stable.
 			useModalLayer(dialogRef, open, onClose)
 			if (open !== true) return null
-			const className = wide === true ? 'dshpurge-modal-dialog dshpurge-modal-dialog-wide' : 'dshpurge-modal-dialog'
 			return h('div', { className: 'dshpurge-modal-root', role: 'presentation' },
 				h('div', { className: 'dshpurge-modal-mask', 'aria-hidden': 'true', onClick: onClose }),
 				h('div', {
 					ref: dialogRef,
 					tabIndex: -1,
-					className,
+					className: 'dshpurge-modal-dialog',
 					role: 'dialog',
 					'aria-modal': 'true',
 					'aria-label': title,
@@ -317,18 +301,14 @@ window.__ModuleLoader__.load({
 		 * @param props.danger - destructive text colour.
 		 * @param props.disabled - unavailable.
 		 * @param props.autoFocus - marks the initial focus target.
-		 * @param props.small - the compact size used inside rows.
 		 * @param props.onClick - click handler.
 		 * @param props.children - label.
 		 * @returns the button.
 		 */
-		function PurgeButton({ danger, disabled, autoFocus, small, onClick, children }) {
-			const classes = ['dshpurge-button']
-			if (danger === true) classes.push('dshpurge-button-danger')
-			if (small === true) classes.push('dshpurge-button-sm')
+		function PurgeButton({ danger, disabled, autoFocus, onClick, children }) {
 			return h('button', {
 				type: 'button',
-				className: classes.join(' '),
+				className: danger === true ? 'dshpurge-button dshpurge-button-danger' : 'dshpurge-button',
 				disabled: disabled === true,
 				'data-modal-autofocus': autoFocus === true ? '' : undefined,
 				onClick,
@@ -340,16 +320,17 @@ window.__ModuleLoader__.load({
 		// ---------------------------------------------------------------------
 
 		/**
-		 * The `sidebar.workspaces.session.menu.item` row that trashes one session.
+		 * The `sidebar.workspaces.session.menu.item` row.
 		 *
-		 * The label follows the row's archive state so an archived row reads
-		 * differently, but both entries name the same move to the trash; nothing
-		 * here deletes anything for good.
+		 * The label follows the row's archive state, so one registration serves
+		 * both requested entries: a normal row reads "删除会话" and an archived
+		 * row reads "删除归档". Both name the same permanent deletion.
 		 *
 		 * @param props.sessionId - the session this occurrence belongs to.
 		 * @param props.displayTitle - its display title.
 		 * @param props.useMenuOpenState - the menu's own open state.
 		 * @param props.useWorkspaces - workspace snapshot selector (archive set).
+		 * @param props.useSessionStatus - session status selector (running hint).
 		 * @param props.requestDelete - opens the confirmation dialog.
 		 * @param props.t - locale lookup for this namespace.
 		 * @returns the row.
@@ -369,31 +350,6 @@ window.__ModuleLoader__.load({
 					requestDelete(sessionId, displayTitle)
 				},
 			}, t(archived === true ? 'menu.deleteArchived' : 'menu.deleteSession'))
-		}
-
-		/**
-		 * The second `sidebar.workspaces.session.menu.item` row: bulk management.
-		 *
-		 * The menu's keyboard walk reads `button[role="menuitem"]` out of the
-		 * DOM, so this cannot be a second button inside the row above — it is a
-		 * separate registration with its own order.
-		 *
-		 * @param props.useMenuOpenState - the menu's own open state.
-		 * @param props.openManager - opens the batch dialog.
-		 * @param props.t - locale lookup for this namespace.
-		 * @returns the row.
-		 */
-		function PurgeManageMenuItem(props) {
-			const { useMenuOpenState, openManager, t } = props
-			const [, setMenuOpen] = useMenuOpenState()
-			return h(MenuItemButton, {
-				icon: ListIcon(),
-				title: t('manage.title'),
-				onSelect: () => {
-					setMenuOpen(false)
-					openManager()
-				},
-			}, t('manage.menu'))
 		}
 
 		// ---------------------------------------------------------------------
@@ -420,21 +376,14 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
-		 * The notice shown when a session was moved to the trash but the Host
-		 * could not detach it from the live store, so its row stays until the
-		 * next restart.
+		 * The notice shown when a session was destroyed but the Host still holds
+		 * it in memory, so its row will only leave on the next restart.
 		 *
 		 * Saying nothing here was the original defect: the row stays, the dialog
 		 * closes, and the user is left with a session whose files are gone and no
-		 * explanation.
-		 *
-		 * This is the fallback path, not the normal one. The Host detaches a live
-		 * session through `SessionStore.liveEntryFor` + `detachEntered` — two
-		 * methods that exist on the real store but are absent from the cordis
-		 * service catalog — and the row then leaves on its own. The notice only
-		 * fires when the Host reports `evicted !== true` for a session that was
-		 * live, which means this DSH build's store does not expose that pair. In
-		 * that case a restart is genuinely the only thing that clears the row.
+		 * explanation. DSH exposes no way for a plugin to evict a live host
+		 * session — the only disposer is owned by the fiber that created it — so
+		 * the notice states the one thing that actually clears it.
 		 *
 		 * @param props.notice - the notice key identifying the outcome.
 		 * @param props.noticeStore - the shared notice store.
@@ -515,309 +464,6 @@ window.__ModuleLoader__.load({
 			},
 				deleting && h('div', { className: 'dshpurge-status', role: 'status' }, t('confirm.pending')),
 				error !== null && h('div', { className: 'dshpurge-error', role: 'alert' }, error))
-		}
-
-		// ---------------------------------------------------------------------
-		// The batch manager dialog
-		// ---------------------------------------------------------------------
-
-		/**
-		 * View state for the batch manager dialog.
-		 *
-		 * Store-driven rather than `useState`-driven for the same reason the
-		 * confirmation dialog is: the offline test drives this component
-		 * through a stubbed React whose `useState` cannot carry a value from
-		 * one render to the next, while `useSyncExternalStore` reads the real
-		 * current value. Everything the user can change — the open tab, the
-		 * selection, the last batch result — therefore lives in one object.
-		 *
-		 * `open` is part of the snapshot rather than a prop because the menu
-		 * row that opens this dialog unmounts with its menu: the request has
-		 * to outlive the row that made it.
-		 *
-		 * @returns the store.
-		 */
-		function createBatchStore() {
-			return createStore({
-				open: false,
-				tab: 'sessions',
-				phase: 'idle',
-				data: null,
-				error: null,
-				selected: [],
-				busy: false,
-				result: null,
-			})
-		}
-
-		/**
-		 * Human-readable byte count.
-		 *
-		 * The Host reports the size of the session log file it stat'ed; a
-		 * session created in this process has not been written yet, so there is
-		 * nothing to report and a dash is the honest answer.
-		 *
-		 * @param value - bytes, or anything else the Host reported.
-		 * @returns the formatted size.
-		 */
-		function formatBytes(value) {
-			if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return '—'
-			if (value < 1024) return `${value} B`
-			const units = ['KB', 'MB', 'GB', 'TB']
-			let size = value / 1024
-			let unit = 0
-			while (size >= 1024 && unit < units.length - 1) {
-				size /= 1024
-				unit += 1
-			}
-			return `${size.toFixed(size >= 10 ? 0 : 1)} ${units[unit]}`
-		}
-
-		/**
-		 * Local date and time for an epoch-ms value.
-		 *
-		 * @param value - the timestamp, or anything else the Host reported.
-		 * @returns the formatted time.
-		 */
-		function formatTime(value) {
-			if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
-			const date = new Date(value)
-			return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString()
-		}
-
-		/**
-		 * Ask the user to confirm something irreversible.
-		 *
-		 * A missing `window.confirm` is treated as consent rather than refusal,
-		 * because that is the honest reading of a non-browser host: there is
-		 * nobody to ask, and silently returning false would make the action
-		 * unreachable rather than safe.
-		 *
-		 * @param message - what to ask.
-		 * @returns whether to go ahead.
-		 */
-		function confirmOnPage(message) {
-			if (typeof window === 'undefined' || typeof window.confirm !== 'function') return true
-			return window.confirm(message) === true
-		}
-
-		/**
-		 * The badges one session row can carry.
-		 *
-		 * @param props.row - the Host's row.
-		 * @param props.t - locale lookup.
-		 * @returns the badges, or null when there is nothing to say.
-		 */
-		function SessionBadges({ row, t }) {
-			const badges = []
-			if (row.orphan === true) {
-				badges.push(h('span', { key: 'orphan', className: 'dshpurge-badge dshpurge-badge-orphan' }, t('row.orphan')))
-			}
-			if (row.origin === 'subagent') {
-				badges.push(h('span', { key: 'subagent', className: 'dshpurge-badge' }, t('row.subagent')))
-			}
-			if (row.live === true) {
-				badges.push(h('span', { key: 'live', className: 'dshpurge-badge dshpurge-badge-live' }, t('row.live')))
-			}
-			return badges.length === 0 ? null : h(Fragment, null, badges)
-		}
-
-		/**
-		 * What a session row says under its title.
-		 *
-		 * Size is only there when the Host could measure a log file; a session
-		 * created in this process has nothing written yet, and a dash would be
-		 * noise, so the field is simply left out.
-		 *
-		 * @param row - the Host's row.
-		 * @returns the subtitle text.
-		 */
-		function sessionSubtitle(row) {
-			const parts = []
-			if (typeof row.cwd === 'string' && row.cwd !== '') parts.push(row.cwd)
-			if (typeof row.sizeBytes === 'number' && Number.isFinite(row.sizeBytes)) parts.push(formatBytes(row.sizeBytes))
-			if (typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)) parts.push(formatTime(row.createdAt))
-			return parts.join(' · ')
-		}
-
-		/**
-		 * One tickable session in the bulk list.
-		 *
-		 * @param props.row - the Host's row.
-		 * @param props.title - its display title, or its id.
-		 * @param props.checked - whether it is selected.
-		 * @param props.onToggle - flips the selection.
-		 * @param props.t - locale lookup.
-		 * @returns the row.
-		 */
-		function BatchSessionRow({ row, title, checked, onToggle, t }) {
-			const subtitle = sessionSubtitle(row)
-			return h('li', { className: 'dshpurge-list-row' },
-				h('input', {
-					type: 'checkbox',
-					className: 'dshpurge-check',
-					checked: checked === true,
-					'aria-label': title,
-					onChange: () => onToggle(row.sessionId),
-				}),
-				h('div', { className: 'dshpurge-row-body' },
-					h('div', { className: 'dshpurge-row-main' }, title, SessionBadges({ row, t })),
-					subtitle !== '' && h('div', { className: 'dshpurge-row-sub' }, subtitle)))
-		}
-
-		/**
-		 * One entry in the trash, with the two things that can happen to it.
-		 *
-		 * @param props.entry - the Host's trash entry.
-		 * @param props.busy - a Host call is in flight.
-		 * @param props.onRestore - puts it back where it came from.
-		 * @param props.onPurge - deletes it for good.
-		 * @param props.t - locale lookup.
-		 * @returns the row.
-		 */
-		function BatchTrashRow({ entry, busy, onRestore, onPurge, t }) {
-			const title = typeof entry.title === 'string' && entry.title !== '' ? entry.title : String(entry.sessionId ?? entry.entryId)
-			const parts = []
-			if (typeof entry.trashedAt === 'number' && Number.isFinite(entry.trashedAt)) {
-				parts.push(`${t('trash.trashedAt')} ${formatTime(entry.trashedAt)}`)
-			}
-			if (typeof entry.sizeBytes === 'number' && Number.isFinite(entry.sizeBytes)) {
-				parts.push(`${t('trash.size')} ${formatBytes(entry.sizeBytes)}`)
-			}
-			return h('li', { className: 'dshpurge-list-row' },
-				h('div', { className: 'dshpurge-row-body' },
-					h('div', { className: 'dshpurge-row-main' }, title),
-					h('div', { className: 'dshpurge-row-sub' }, parts.length === 0 ? t('trash.missingMeta') : parts.join(' · '))),
-				h('div', { className: 'dshpurge-row-actions' },
-					h(PurgeButton, { small: true, disabled: busy, onClick: () => onRestore(entry.entryId) }, t('trash.restore')),
-					h(PurgeButton, {
-						small: true, danger: true, disabled: busy, onClick: () => onPurge(entry.entryId),
-					}, t('trash.purge'))))
-		}
-
-		/**
-		 * The `shell.overlay` entry for bulk management.
-		 *
-		 * One dialog with two tabs: the live catalog (tick rows, move them to
-		 * the trash together) and the trash itself (restore or delete for good).
-		 * The trash half is why the plugin still has an entry point for undo
-		 * after the settings page was dropped.
-		 *
-		 * Everything the user can change lives in the shared store, because the
-		 * offline test's stubbed React cannot carry `useState` across renders
-		 * and because the menu row that opens this unmounts with its menu.
-		 *
-		 * @param props.store - the shared batch store.
-		 * @param props.openManager - opens the dialog and loads it.
-		 * @param props.closeManager - dismisses it.
-		 * @param props.setTab - switches between sessions and trash.
-		 * @param props.toggleSelect - flips one session's tick.
-		 * @param props.setSelection - replaces the whole selection.
-		 * @param props.trashSelected - trashes the ticked sessions.
-		 * @param props.restoreEntry - restores one trash entry.
-		 * @param props.purgeEntry - deletes one trash entry for good.
-		 * @param props.emptyTrash - deletes every trash entry for good.
-		 * @param props.useSessions - catalog selector hook, for display titles.
-		 * @param props.t - locale lookup.
-		 * @returns the dialog, or null when it is closed.
-		 */
-		function BatchManagerDialog(props) {
-			const {
-				store, closeManager, setTab, toggleSelect, setSelection,
-				trashSelected, restoreEntry, purgeEntry, emptyTrash, useSessions, t,
-			} = props
-			const view = useSyncExternalStore(store.subscribe, store.getSnapshot)
-			const catalog = useSessions((state) => state?.byId) ?? {}
-			if (view.open !== true) return null
-
-			const data = view.data ?? {}
-			const sessions = Array.isArray(data.sessions) ? data.sessions : []
-			const trash = Array.isArray(data.trash) ? data.trash : []
-			const selected = Array.isArray(view.selected) ? view.selected : []
-			const pretty = (sessionId) => {
-				const entry = catalog[sessionId]
-				return typeof entry?.displayTitle === 'string' && entry.displayTitle !== '' ? entry.displayTitle : sessionId
-			}
-			const tab = (id) => h('button', {
-				key: id,
-				type: 'button',
-				className: 'dshpurge-tab',
-				role: 'tab',
-				'aria-selected': view.tab === id ? 'true' : 'false',
-				disabled: view.busy,
-				onClick: () => setTab(id),
-			}, t(id === 'trash' ? 'manage.tabTrash' : 'manage.tabSessions'))
-
-			let body = null
-			if (view.tab === 'trash') {
-				body = h(Fragment, null,
-					h('p', { className: 'dshpurge-muted' }, t('trash.count', { count: trash.length })),
-					trash.length === 0
-						? h('p', { className: 'dshpurge-empty' }, t('trash.empty'))
-						: h('ul', { className: 'dshpurge-list' }, trash.map((entry) => h(BatchTrashRow, {
-							key: entry.entryId, entry, busy: view.busy, onRestore: restoreEntry, onPurge: purgeEntry, t,
-						}))))
-			} else {
-				// A running session cannot be trashed — the Host refuses it — so
-				// select-all leaves those rows out instead of queueing failures.
-				const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)
-				body = h(Fragment, null,
-					h('div', { className: 'dshpurge-toolbar' },
-						h(PurgeButton, {
-							small: true,
-							disabled: view.busy || selectable.length === 0,
-							onClick: () => setSelection(selectable),
-						}, t('manage.selectAll')),
-						h(PurgeButton, {
-							small: true,
-							disabled: view.busy || selected.length === 0,
-							onClick: () => setSelection([]),
-						}, t('manage.selectNone')),
-						h('span', { className: 'dshpurge-muted' },
-							t('manage.count', { count: sessions.length, selected: selected.length }))),
-					sessions.length === 0
-						? h('p', { className: 'dshpurge-empty' }, t('manage.empty'))
-						: h('ul', { className: 'dshpurge-list' }, sessions.map((row) => h(BatchSessionRow, {
-							key: row.sessionId,
-							row,
-							title: pretty(row.sessionId),
-							checked: selected.includes(row.sessionId),
-							onToggle: toggleSelect,
-							t,
-						}))))
-			}
-
-			const action = view.tab === 'trash'
-				? h(PurgeButton, {
-					danger: true,
-					disabled: view.busy || trash.length === 0,
-					onClick: emptyTrash,
-				}, t('trash.purgeAll'))
-				: h(PurgeButton, {
-					danger: true,
-					disabled: view.busy || selected.length === 0,
-					onClick: () => trashSelected(selected),
-				}, view.busy ? t('action.trashing') : t('action.trashSelected'))
-
-			return h(PurgeModal, {
-				open: true,
-				wide: true,
-				onClose: closeManager,
-				closeLabel: t('close'),
-				title: t('manage.title'),
-				description: t('manage.description'),
-				footer: h(Fragment, null,
-					h(PurgeButton, { disabled: view.busy, onClick: closeManager }, t('close')),
-					action),
-			},
-				h('div', { className: 'dshpurge-tabs', role: 'tablist' }, tab('sessions'), tab('trash')),
-				view.phase === 'loading' && h('div', { className: 'dshpurge-status', role: 'status' }, t('manage.loading')),
-				view.error !== null && h('div', { className: 'dshpurge-error', role: 'alert' },
-					t('error.request', { message: view.error })),
-				body,
-				view.result !== null && h('div', { className: 'dshpurge-status', role: 'status' },
-					t('action.result', { ok: view.result.ok, failed: view.result.failed }),
-					view.result.detail !== '' && h('div', null, t('action.resultDetail', { detail: view.result.detail }))))
 		}
 
 		// ---------------------------------------------------------------------
@@ -938,161 +584,59 @@ window.__ModuleLoader__.load({
   color: var(--dshpurge-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
 }
-.dshpurge-modal-dialog-wide { width: min(520px, 100%); }
-.dshpurge-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.dshpurge-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
-.dshpurge-muted { color: var(--dsw-alias-label-secondary); }
-.dshpurge-badge {
-  display: inline-block; margin-right: 4px; padding: 1px 6px;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-interactive-bg-hover);
-  color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 16px;
-}
-.dshpurge-badge-orphan { color: var(--dsw-alias-state-warning-primary, inherit); }
-.dshpurge-badge-live { color: var(--dsw-alias-state-success-primary, inherit); }
-.dshpurge-row-actions { display: flex; flex-wrap: wrap; gap: 4px; }
-.dshpurge-button-sm { height: 28px; padding: 0 10px; font-size: 12px; }
-.dshpurge-empty { margin: 0; font-size: 13px; color: var(--dsw-alias-label-secondary); }
-.dshpurge-tabs {
-  display: flex; gap: 4px;
-  border-bottom: 0.5px solid var(--dsw-alias-border-l2);
-}
-.dshpurge-tab {
-  box-sizing: border-box; height: 30px; padding: 0 10px; border: none;
-  border-bottom: 2px solid transparent; background: transparent; cursor: pointer;
-  color: var(--dsw-alias-label-secondary); font: inherit; font-size: 13px;
-}
-.dshpurge-tab:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
-.dshpurge-tab[aria-selected="true"] {
-  color: var(--dsw-alias-label-primary);
-  border-bottom-color: var(--dsw-alias-label-primary);
-}
-.dshpurge-tab:disabled { cursor: not-allowed; opacity: 0.4; }
-.dshpurge-list {
-  display: flex; flex-direction: column; gap: 2px;
-  max-height: 46vh; overflow-y: auto; margin: 0; padding: 0; list-style: none;
-}
-.dshpurge-list-row {
-  display: flex; align-items: center; gap: 8px;
-  padding: 6px 8px; border-radius: var(--dsw-radius-sm, 8px);
-}
-.dshpurge-list-row:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dshpurge-row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.dshpurge-row-main { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dshpurge-row-sub { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 `
 
 		/** Dictionary for both shipped locales. */
 		const DICTIONARIES = {
 			zh: {
-				'menu.deleteSession': '移到回收站',
-				'menu.deleteArchived': '移到回收站',
-				'confirm.title': '把这个会话移到回收站？',
-				'confirm.desc': '“{title}”的对话记录与缓存会被移到回收站，在回收站里彻底删除之前都可以恢复。',
-				'confirm.action': '移到回收站',
-				'confirm.pending': '正在移动…',
-				'notice.title': '已经移到回收站，但这一行还在',
-				'notice.desc': '对话记录与工作区数据已经移出，可以随时从回收站恢复。',
-				'notice.detail': '插件已经把对话记录移进回收站，但没能把这个会话从 DSH 进程的内存里摘掉，所以这一行还会继续列着，直到重启 DSH 才会消失。',
+				'menu.deleteSession': '删除会话',
+				'menu.deleteArchived': '删除归档',
+				'confirm.title': '永久删除这个会话？',
+				'confirm.desc': '“{title}”的对话记录、工作区记录与缓存将被彻底清除，无法恢复。',
+				'confirm.action': '确认删除',
+				'confirm.pending': '正在删除…',
+				'notice.title': '记录已删除，但这一行还在',
+				'notice.desc': '对话记录和工作区数据已被彻底清除，无法恢复。',
+				'notice.detail': '这个会话当前还在 DSH 进程里运行着，所以它的条目会被重新列出来，直到重启 DSH 才会消失。重启后就不会再出现了。',
 				'notice.action': '知道了',
 				'cancel': '取消',
 				'close': '关闭',
-				'manage.menu': '批量管理…',
-				'manage.title': '批量管理',
-				'manage.description': '勾选多个会话一起移到回收站，或者处理回收站里的会话。',
-				'manage.tabSessions': '会话',
-				'manage.tabTrash': '回收站',
-				'manage.selectAll': '全选',
-				'manage.selectNone': '取消全选',
-				'manage.count': '共 {count} 个，已选 {selected} 个',
-				'manage.empty': '没有可管理的会话。',
-				'manage.loading': '正在读取…',
-				'manage.noneSelected': '请先勾选至少一个会话。',
-				'row.orphan': '孤儿',
-				'row.live': '运行中',
-				'row.subagent': '子代理',
-				'action.trashSelected': '把选中的移到回收站',
-				'action.trashing': '正在移动…',
-				'action.result': '成功 {ok} 个，失败 {failed} 个。',
-				'action.resultDetail': '失败：{detail}',
-				'trash.title': '回收站',
-				'trash.empty': '回收站是空的。',
-				'trash.count': '回收站里有 {count} 个会话。',
-				'trash.restore': '恢复',
-				'trash.purge': '彻底删除',
-				'trash.purgeAll': '清空回收站',
-				'trash.purgeConfirm': '彻底删除后无法恢复，确定继续吗？',
-				'trash.trashedAt': '移入时间',
-				'trash.size': '占用',
-				'trash.missingMeta': '（缺少记录文件）',
-				'error.request': '请求失败：{message}',
 			},
 			en: {
-				'menu.deleteSession': 'Move to trash',
-				'menu.deleteArchived': 'Move to trash',
-				'confirm.title': 'Move this session to the trash?',
-				'confirm.desc': 'The conversation log and cache for “{title}” will be moved to the trash, where it can be restored until you delete it permanently.',
-				'confirm.action': 'Move to trash',
-				'confirm.pending': 'Moving…',
-				'notice.title': 'Moved to the trash, but the row is still there',
-				'notice.desc': 'The conversation log and workspace data have been moved out and can be restored from the trash.',
-				'notice.detail': 'The plugin moved the conversation log into the trash but could not detach this session from the running DSH process, so the row keeps being listed until you restart DSH.',
+				'menu.deleteSession': 'Delete session',
+				'menu.deleteArchived': 'Delete archive',
+				'confirm.title': 'Permanently delete this session?',
+				'confirm.desc': 'The conversation log, workspace records and cache for “{title}” will be destroyed. This cannot be undone.',
+				'confirm.action': 'Delete',
+				'confirm.pending': 'Deleting…',
+				'notice.title': 'Records deleted, but the row is still there',
+				'notice.desc': 'The conversation log and workspace data were destroyed. This cannot be undone.',
+				'notice.detail': 'This session is still held by the running DSH process, so its row keeps being listed and will only disappear after you restart DSH.',
 				'notice.action': 'Got it',
 				'cancel': 'Cancel',
 				'close': 'Close',
-				'manage.menu': 'Manage in bulk…',
-				'manage.title': 'Manage in bulk',
-				'manage.description': 'Tick several sessions to move them to the trash together, or deal with what is already in the trash.',
-				'manage.tabSessions': 'Sessions',
-				'manage.tabTrash': 'Trash',
-				'manage.selectAll': 'Select all',
-				'manage.selectNone': 'Clear selection',
-				'manage.count': '{count} total, {selected} selected',
-				'manage.empty': 'There is nothing to manage.',
-				'manage.loading': 'Loading…',
-				'manage.noneSelected': 'Tick at least one session first.',
-				'row.orphan': 'Orphan',
-				'row.live': 'Running',
-				'row.subagent': 'Subagent',
-				'action.trashSelected': 'Move selected to trash',
-				'action.trashing': 'Moving…',
-				'action.result': '{ok} succeeded, {failed} failed.',
-				'action.resultDetail': 'Failed: {detail}',
-				'trash.title': 'Trash',
-				'trash.empty': 'The trash is empty.',
-				'trash.count': '{count} session(s) in the trash.',
-				'trash.restore': 'Restore',
-				'trash.purge': 'Delete permanently',
-				'trash.purgeAll': 'Empty the trash',
-				'trash.purgeConfirm': 'Deleting permanently cannot be undone. Continue?',
-				'trash.trashedAt': 'Trashed at',
-				'trash.size': 'Size',
-				'trash.missingMeta': ' (manifest missing)',
-				'error.request': 'Request failed: {message}',
 			},
 		}
 
 		/**
-		 * POST one action to the Host API and unwrap its payload.
+		 * Ask the Host half to delete one session.
 		 *
-		 * Both routes sit behind Connection's `/api` route, so the Host/Origin
-		 * fence and the browser-session cookie are applied before the handler
-		 * runs and no token is handled here. The URLs are document-relative so
-		 * a mount prefix keeps working.
+		 * The route sits behind Connection's `/api` route, so the
+		 * Host/Origin fence and the browser-session cookie are applied before
+		 * the handler runs and no token is handled here. The URL is
+		 * document-relative so a mount prefix keeps working.
 		 *
-		 * @param route - the route to post to.
-		 * @param body - the JSON body.
-		 * @param failureLabel - how to describe an HTTP failure to the user.
-		 * @returns the Host's payload.
+		 * @param sessionId - the session to destroy.
+		 * @returns resolution once the Host confirms deletion.
 		 * @throws with the Host's own message when it refuses.
 		 */
-		async function postJson(route, body, failureLabel) {
+		async function requestPurge(sessionId) {
 			let response
 			try {
-				response = await fetch(route, {
+				response = await fetch(DELETE_ROUTE, {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify(body),
+					body: JSON.stringify({ sessionId }),
 				})
 			} catch (reason) {
 				throw new Error('无法连接到 Harness 主进程：' + String(reason?.message ?? reason))
@@ -1106,31 +650,8 @@ window.__ModuleLoader__.load({
 			if (payload !== null && payload.ok === true) return payload
 			const message = typeof payload?.message === 'string' && payload.message !== ''
 				? payload.message
-				: `${failureLabel}（HTTP ${response.status}）`
+				: `删除失败（HTTP ${response.status}）`
 			throw new Error(message)
-		}
-
-		/**
-		 * Ask the Host half to move one session to the trash.
-		 *
-		 * @param sessionId - the session to trash.
-		 * @returns resolution once the Host confirms the move.
-		 * @throws with the Host's own message when it refuses.
-		 */
-		async function requestPurge(sessionId) {
-			return postJson(DELETE_ROUTE, { sessionId }, '操作失败')
-		}
-
-		/**
-		 * Call one management action.
-		 *
-		 * @param action - the action name the Host's `runAction` accepts.
-		 * @param body - the action's parameters.
-		 * @returns the action's result.
-		 * @throws with the Host's own message when it refuses.
-		 */
-		async function requestAction(action, body) {
-			return postJson(API_ROUTE, { action, ...(body ?? {}) }, '请求失败')
 		}
 
 		/**
@@ -1299,7 +820,6 @@ window.__ModuleLoader__.load({
 			apply(ctx) {
 				const requestStore = createStore(null)
 				const noticeStore = createStore(null)
-				const managerStore = createBatchStore()
 
 				ctx.effect(() => {
 					const existing = document.querySelector('style[data-dsh-purge]')
@@ -1312,135 +832,6 @@ window.__ModuleLoader__.load({
 				}, 'dsh-purge: styles')
 
 				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-purge: dictionaries')
-
-				const t = typeof ctx.locale.bind === 'function' ? ctx.locale.bind(NS) : (key) => key
-
-				/**
-				 * Read one field out of the batch store without losing the rest.
-				 *
-				 * @param patch - the fields to change.
-				 */
-				const patchManager = (patch) => {
-					managerStore.set({ ...managerStore.getSnapshot(), ...patch })
-				}
-
-				/**
-				 * Pull everything the dialog shows from the Host.
-				 *
-				 * A failure is kept as text in the dialog rather than thrown: the
-				 * dialog keeps its shape, and the user gets the Host's own reason
-				 * instead of an empty list.
-				 */
-				const loadManager = async () => {
-					patchManager({ phase: 'loading', error: null })
-					try {
-						const payload = await requestAction('list')
-						patchManager({
-							phase: 'ready',
-							data: {
-								sessions: payload.sessions ?? [],
-								trash: payload.trash ?? [],
-							},
-							// A row that left the list must not stay selected, or the
-							// next batch would report a failure on a session that is
-							// already in the trash.
-							selected: managerStore.getSnapshot().selected.filter((id) => (payload.sessions ?? [])
-								.some((row) => row.sessionId === id)),
-						})
-					} catch (reason) {
-						patchManager({ phase: 'ready', error: reason instanceof Error ? reason.message : String(reason) })
-					}
-				}
-
-				/**
-				 * Run one Host call, keeping its failure on the page.
-				 *
-				 * @param work - the call to run.
-				 * @returns whether it succeeded.
-				 */
-				const guarded = async (work) => {
-					patchManager({ busy: true, error: null })
-					try {
-						await work()
-						return true
-					} catch (reason) {
-						patchManager({ error: reason instanceof Error ? reason.message : String(reason) })
-						return false
-					} finally {
-						patchManager({ busy: false })
-					}
-				}
-
-				/**
-				 * Open the dialog and start loading it.
-				 *
-				 * Opening first and loading second is deliberate: the dialog shows
-				 * its own loading state, so the menu closes immediately instead of
-				 * hanging on a Host round trip.
-				 */
-				const openManager = () => {
-					patchManager({ open: true, tab: 'sessions', result: null })
-					return loadManager()
-				}
-
-				const closeManager = () => {
-					patchManager({ open: false })
-				}
-
-				const setTab = (tab) => {
-					patchManager({ tab, result: null })
-				}
-
-				const toggleSelect = (sessionId) => {
-					const selected = managerStore.getSnapshot().selected
-					const next = selected.includes(sessionId)
-						? selected.filter((id) => id !== sessionId)
-						: [...selected, sessionId]
-					patchManager({ selected: next, result: null })
-				}
-
-				const setSelection = (sessionIds) => {
-					patchManager({ selected: Array.isArray(sessionIds) ? [...sessionIds] : [], result: null })
-				}
-
-				const trashSelected = (sessionIds) => guarded(async () => {
-					const payload = await requestAction('deleteMany', { sessionIds })
-					// The Host trashes what it can and reports the rest per row, so
-					// the dialog must show both numbers instead of a bare failure.
-					const failed = (payload.results ?? []).filter((row) => row.ok !== true)
-					patchManager({
-						selected: [],
-						result: {
-							ok: payload.succeeded ?? 0,
-							failed: payload.failed ?? 0,
-							detail: failed.map((row) => `${row.sessionId}: ${row.message ?? row.code ?? ''}`).join('; '),
-						},
-					})
-					await loadManager()
-					const sessions = ctx.get('sessions')
-					for (const row of (payload.results ?? [])) {
-						if (row.ok === true) await sessions?.handleSessionRemoved?.(row.sessionId)
-					}
-					await sessions?.refresh?.()
-				})
-
-				const restoreEntry = (entryId) => guarded(async () => {
-					await requestAction('restore', { entryId })
-					await loadManager()
-					await ctx.get('sessions')?.refresh?.()
-				})
-
-				const purgeEntry = (entryId) => guarded(async () => {
-					if (!confirmOnPage(t('trash.purgeConfirm'))) return
-					await requestAction('purgeTrash', { entryId })
-					await loadManager()
-				})
-
-				const emptyTrash = () => guarded(async () => {
-					if (!confirmOnPage(t('trash.purgeConfirm'))) return
-					await requestAction('emptyTrash', {})
-					await loadManager()
-				})
 
 				// The row: closes the menu, then opens the confirmation dialog.
 				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
@@ -1460,20 +851,8 @@ window.__ModuleLoader__.load({
 					}),
 				}, PurgeMenuItem))
 
-				// The second menu row: bulk management. It gets its own
-				// registration, not a second button in the row above, because the
-				// menu's keyboard walk reads `button[role="menuitem"]` per row.
-				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
-					name: 'sidebar.workspaces.session.menu.item',
-					id: 'dsh-purge.manage',
-					// Between the archive row (400) and our own delete row (500).
-					order: 450,
-					locale: NS,
-					inject: () => ({ openManager }),
-				}, PurgeManageMenuItem))
-
-				// The dialogs: separate entries, because a menu row unmounts with
-				// its menu and `shell.overlay` receives no owner props.
+				// The dialog: a separate entry, because the row unmounts with
+				// the menu and `shell.overlay` receives no owner props.
 				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
 					name: 'shell.overlay',
 					id: 'dsh-purge.confirm',
@@ -1484,24 +863,6 @@ window.__ModuleLoader__.load({
 						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
 					}),
 				}, DeleteConfirmDialog))
-
-				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-					name: 'shell.overlay',
-					id: 'dsh-purge.manage',
-					locale: NS,
-					inject: () => ({
-						store: managerStore,
-						openManager,
-						closeManager,
-						setTab,
-						toggleSelect,
-						setSelection,
-						trashSelected,
-						restoreEntry,
-						purgeEntry,
-						emptyTrash,
-					}),
-				}, BatchManagerDialog))
 			},
 		}
 	},

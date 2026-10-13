@@ -102,72 +102,11 @@ export const MUTATIONS = [
 	{ what: '行没消失却不给任何提示', file: 'client.js',
 		from: `${T}${T}${T}${T}${T}${T}if (!removed && result?.evicted !== true && result?.wasLive === true) {`,
 		to: `${T}${T}${T}${T}${T}${T}if (false) {`, suites: [CLIENT] },
-	{ what: 'batch: the selection survives the batch that just emptied it', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}${T}selected: [],\n${T}${T}${T}${T}${T}${T}result: {`,
-		to: `${T}${T}${T}${T}${T}${T}selected: [...sessionIds],\n${T}${T}${T}${T}${T}${T}result: {`,
-		suites: [CLIENT] },
-	{ what: 'batch settle: trashed rows are not removed from the Client catalog', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}for (const row of (payload.results ?? [])) {\n${T}${T}${T}${T}${T}${T}if (row.ok === true) await sessions?.handleSessionRemoved?.(row.sessionId)\n${T}${T}${T}${T}${T}}`,
-		to: `${T}${T}${T}${T}${T}for (const row of (payload.results ?? [])) {\n${T}${T}${T}${T}${T}${T}if (false) await sessions?.handleSessionRemoved?.(row.sessionId)\n${T}${T}${T}${T}${T}}`,
-		suites: [CLIENT] },
-
 	// --- Client: the settings page is gone -----------------------------------
 	{ what: 'settings.section 页又回来了', file: 'client.js',
 		from: `${T}${T}${T}${T}${T}name: 'shell.overlay',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
 		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
 		suites: [CLIENT] },
-	{ what: 'route: management calls go to the delete route', file: 'client.js',
-		from: "const API_ROUTE = 'api/dsh-purge.api'",
-		to: "const API_ROUTE = 'api/dsh-purge.delete'", suites: [CLIENT] },
-	{ what: 'host failure: the dialog swallows the refusal', file: 'client.js',
-		from: `${T}${T}${T}patchManager({ phase: 'ready', error:`,
-		to: `${T}${T}${T}patchManager({ phase: 'ready', error: null,`, suites: [CLIENT] },
-
-	// --- Client: rows, badges, size ------------------------------------------
-	{ what: 'size column: byte size is never rendered', file: 'client.js',
-		from: 'formatBytes(row.sizeBytes)', to: "'—'", suites: [CLIENT] },
-	{ what: 'orphan badge: shown on every subagent row', file: 'client.js',
-		from: `${T}if (row.orphan === true) {`, to: `${T}if (row.origin === 'subagent') {`, suites: [CLIENT] },
-	{ what: 'live badge: shown on every row', file: 'client.js',
-		from: `${T}if (row.live === true) {`, to: `${T}if (true) {`, suites: [CLIENT] },
-	{ what: 'trash row: drops the restore button', file: 'client.js',
-		from: "t('trash.restore')", to: "t('trash.missingMeta')", suites: [CLIENT] },
-	{ what: 'row title: falls back to the id for every row', file: 'client.js',
-		from: `${T}${T}${T}return typeof entry?.displayTitle === 'string' && entry.displayTitle !== '' ? entry.displayTitle : sessionId`,
-		to: `${T}${T}${T}return sessionId`, suites: [CLIENT] },
-	{ what: 'row subtitle: the path is never rendered', file: 'client.js',
-		from: `${T}${T}${T}if (typeof row.cwd === 'string' && row.cwd !== '') parts.push(row.cwd)`,
-		to: `${T}${T}${T}if (false) parts.push(row.cwd)`, suites: [CLIENT] },
-
-	// --- Client: the batch itself --------------------------------------------
-	{ what: '全选只提交一行', file: 'client.js',
-		from: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)',
-		to: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId).slice(0, 1)',
-		suites: [CLIENT] },
-	{ what: 'select-all: the running row is queued anyway', file: 'client.js',
-		from: 'const selectable = sessions.filter((row) => row.live !== true).map((row) => row.sessionId)',
-		to: 'const selectable = sessions.map((row) => row.sessionId)',
-		suites: [CLIENT] },
-	{ what: 'a ticked row is never added to the selection', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}patchManager({ selected: next, result: null })`,
-		to: `${T}${T}${T}${T}${T}patchManager({ selected: [], result: null })`, suites: [CLIENT] },
-	{ what: 'the trash tab renders the session list instead', file: 'client.js',
-		from: `${T}${T}${T}if (view.tab === 'trash') {`,
-		to: `${T}${T}${T}if (false) {`, suites: [CLIENT] },
-	{ what: 'the empty-trash action is wired to the batch instead', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}onClick: emptyTrash,`,
-		to: `${T}${T}${T}${T}${T}onClick: () => trashSelected(selected),`, suites: [CLIENT] },
-
-	// --- Client: confirmation ------------------------------------------------
-	// Both call sites read the same, so the anchor carries the enclosing
-	// declaration. An anchor matching twice is not "the first one": the runner
-	// refuses ambiguous anchors rather than picking one silently.
-	{ what: '彻底删除不问确认（purgeEntry）', file: 'client.js',
-		from: `${T}${T}${T}${T}const purgeEntry = (entryId) => guarded(async () => {\n${T}${T}${T}${T}${T}if (!confirmOnPage(t('trash.purgeConfirm'))) return`,
-		to: `${T}${T}${T}${T}const purgeEntry = (entryId) => guarded(async () => {\n${T}${T}${T}${T}${T}if (false) return`, suites: [CLIENT] },
-	{ what: '清空回收站不问确认（emptyTrash）', file: 'client.js',
-		from: `${T}${T}${T}${T}const emptyTrash = () => guarded(async () => {\n${T}${T}${T}${T}${T}if (!confirmOnPage(t('trash.purgeConfirm'))) return`,
-		to: `${T}${T}${T}${T}const emptyTrash = () => guarded(async () => {\n${T}${T}${T}${T}${T}if (false) return`, suites: [CLIENT] },
 ]
 
 // Run only when invoked directly: check-anchors.mjs imports this module for

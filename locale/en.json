@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session trash (dsh-purge)",
-    "description": "Adds Move to trash and Manage in bulk at the bottom of a session row's \"...\" menu: tick several sessions at once, restore or purge from the trash, and see how much disk each one takes."
+    "description": "Adds Move to trash at the bottom of a session row's \"...\" menu: move a session's log directory and projection cache into a recoverable trash, cascading into its subagent children."
   }
 }
