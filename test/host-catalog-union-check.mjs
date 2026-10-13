@@ -181,12 +181,20 @@ async function writeFileFake(p, data) {
 	fakeFiles.set(p, String(data))
 }
 
+/**
+ * Fake `setTimeout` for the post-delete reaper. The reaper exists to re-take a
+ * projection cache the Host rewrites asynchronously after `session/disposed`;
+ * `onDelay` is how a test models that rewrite landing inside the grace window.
+ */
+let onDelay = null
+const setTimeoutFake = (fn) => { const revive = onDelay; onDelay = null; if (revive !== null) revive(); fn(); return 0 }
+
 const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath',
-	'trashRoot', 'stateDir', 'trashEntryDir', 'findSessionDirs', 'exists', 'removeIfPresent',
+	'trashRoot', 'stateDir', 'reapWindowMs', 'sleep', 'findSessionDirs', 'exists', 'removeIfPresent',
 	'movePath', 'readTrashManifest', 'listTrashEntries', 'statePath', 'emptyState', 'readState',
 	'writeState', 'annotationFor', 'sessionActivity', 'isLive', 'sessionHeader', 'refuseSubagent',
 	'evictFromLiveStore', 'releaseRegistryReferences', 'announceRemoval', 'findSubagentDescendants',
-	'trashSession', 'purgeSession']
+	'destroySession', 'purgeSession']
 const body = names.map((n) => extractFunction(source, n)).join('\n\n')
 
 // The extracted functions read two module-level constants that live outside any
@@ -202,9 +210,9 @@ const CONSTANTS = `const TRASH_DIR_NAME = ${JSON.stringify(literal('TRASH_DIR_NA
 
 // eslint-disable-next-line no-new-func
 const { purgeSession } = new Function(
-	'readdir', 'rm', 'stat', 'homedir', 'join', 'resolve', 'cp', 'mkdir', 'readFile', 'rename', 'writeFile', 'dirname',
+	'readdir', 'rm', 'stat', 'homedir', 'join', 'resolve', 'cp', 'mkdir', 'readFile', 'rename', 'writeFile', 'dirname', 'setTimeout',
 	`${CONSTANTS}${body}\nreturn { purgeSession }`,
-)(readdir, rm, stat, () => '/home/u', J, J, cp, mkdir, readFileFake, rename, writeFileFake, DIRNAME)
+)(readdir, rm, stat, () => '/home/u', J, J, cp, mkdir, readFileFake, rename, writeFileFake, DIRNAME, setTimeoutFake)
 // ---------------------------------------------------------------------------
 // Host context + the real catalog union
 // ---------------------------------------------------------------------------
@@ -487,6 +495,90 @@ check('CONTROL: a store-held session with no Agent is still reported live',
 check('CONTROL: ...and is still evicted, so its row leaves',
 	storeOnly.evicted === true && !listSessions(ctxG).includes(TARGET),
 	JSON.stringify(listSessions(ctxG)))
+
+// ---------------------------------------------------------------------------
+// 3. THE RESURRECTION RACE: the projection cache comes back after we delete it
+// ---------------------------------------------------------------------------
+
+// `detachEntered` fires `session/disposed`, and the projection-cache service
+// answers it with an ASYNCHRONOUS flush that writes the cache file again.
+// Measured on the real machine that rewrite landed 84 ms AFTER the eviction, so
+// a delete that only does its `rm` leaves one orphan cache per live session on
+// disk forever. The plugin re-checks after the grace window and takes it back;
+// this models the rewrite landing inside that window.
+{
+	disk.clear()
+	seed(TARGET)
+	const ctx = makeCtx([TARGET])
+	onDelay = () => {
+		// The Host's dispose-time flush, landing after our `rm`.
+		disk.add(`${CACHE}/${TARGET}.json`)
+	}
+	const r = await purgeSession(ctx, TARGET)
+	check('REGRESSION: a cache revived after the delete is removed again',
+		!disk.has(`${CACHE}/${TARGET}.json`), JSON.stringify([...disk].filter((k) => k.endsWith('.json'))))
+	check('the delete reports that the cache came back and was re-taken',
+		r.revivedCache === true && r.revived === true, JSON.stringify(r))
+	check('the log directory is gone as well',
+		!disk.has(`${PROJ_A}/${ENCODE(TARGET)}/session.v4.jsonl.zstd`), JSON.stringify(r))
+	onDelay = null
+}
+
+// The re-check must be DEFERRED, not same-tick: the whole point is to wait out
+// the Host's async flush. Assert the order — the files are already gone when the
+// grace window opens, and the window is entered exactly once per live delete. A
+// same-tick re-check would always find nothing and leave the orphan anyway.
+{
+	disk.clear()
+	seed(TARGET)
+	const ctx = makeCtx([TARGET])
+	const order = []
+	let windows = 0
+	onDelay = () => {
+		windows++
+		// At the moment the window opens, the delete has already run.
+		order.push(`window:cacheGone=${!disk.has(`${CACHE}/${TARGET}.json`)}`)
+		// The Host's dispose-time flush lands during the wait.
+		disk.add(`${CACHE}/${TARGET}.json`)
+	}
+	await purgeSession(ctx, TARGET)
+	check('REGRESSION: the re-check is deferred, and runs after the rm',
+		order.join() === 'window:cacheGone=true', JSON.stringify(order))
+	check('REGRESSION: exactly one grace window per live delete',
+		windows === 1, String(windows))
+	onDelay = null
+}
+
+// A cold session (nothing evicted, so no `session/disposed` and no possible
+// revival) must not pay the grace window on every delete.
+{
+	disk.clear()
+	seed(TARGET)
+	const ctx = makeCtx([]) // not live
+	let delayed = 0
+	onDelay = () => { delayed++ }
+	const cold = await purgeSession(ctx, TARGET)
+	check('CONTROL: a session that was not live is deleted without a grace wait',
+		cold.evicted === false && delayed === 0, JSON.stringify({ evicted: cold.evicted, delayed }))
+	onDelay = null
+}
+
+// ---------------------------------------------------------------------------
+// 4. The trash endpoints still work on entries they did not create
+// ---------------------------------------------------------------------------
+
+// The delete no longer feeds the trash, but `restore` / `purgeTrash` are
+// retained. Their contract is a directory shaped by `meta.json`, so pin that
+// nothing in the delete path writes into the trash any more.
+{
+	disk.clear()
+	seed(TARGET)
+	const before = [...disk].filter((k) => k.includes('purge-trash'))
+	await purgeSession(makeCtx([TARGET]), TARGET)
+	const after = [...disk].filter((k) => k.includes('purge-trash'))
+	check('REGRESSION: a delete puts nothing in the trash',
+		before.length === 0 && after.length === 0, JSON.stringify(after))
+}
 
 console.log('')
 const failed = results.filter((r) => !r.ok)

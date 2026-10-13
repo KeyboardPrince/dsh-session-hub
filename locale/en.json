@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Session trash (dsh-purge)",
-    "description": "Adds Move to trash at the bottom of a session row's \"...\" menu: move a session's log directory and projection cache into a recoverable trash, cascading into its subagent children."
+    "title": "Purge sessions permanently (dsh-purge)",
+    "description": "Adds \"Delete session\" at the bottom of a session row's \"...\" menu: destroys the session's log directory and projection cache in place, cascading into its subagent children. Cannot be undone."
   }
 }

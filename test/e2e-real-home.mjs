@@ -18,7 +18,7 @@ import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { homedir, tmpdir } from 'node:os'
-import { assertSyntheticTarget, assertIsolatedHome, SYNTHETIC_MARKER } from './guard.mjs'
+import { assertSyntheticTarget, assertIsolatedHome, sweepSyntheticResidue, SYNTHETIC_MARKER } from './guard.mjs'
 
 const HOME = resolve(process.env.DSH_HOME ?? join(homedir(), '.dsh'))
 const ROOT = join(HOME, 'sessions')
@@ -76,6 +76,18 @@ const workspaceHashBefore = await hashFile(WORKSPACE_JSON)
 console.log(`real sessions on disk: ${before.dirs.length} dirs, ${before.cache.length} cache files\n`)
 
 // --- Create the throwaway session in production layout ----------------------
+// Register the sweep BEFORE anything is written, and on `exit` rather than at the
+// bottom of the file: a suite that throws half-way through never reaches its own
+// cleanup, and a red-verification run deliberately makes suites throw. That is how
+// a `.bak` left by a broken mutation once sat in the real home and cancelled out a
+// genuine orphan cache in another suite's count.
+process.on('exit', () => {
+	try {
+		sweepSyntheticResidue(HOME, TRASH_DIRS)
+	} catch (reason) {
+		console.error('dsh-purge: synthetic residue sweep failed', reason)
+	}
+})
 await mkdir(TARGET_DIR, { recursive: true })
 await writeFile(join(TARGET_DIR, 'session.v4.jsonl.zstd'), 'dsh-purge selftest payload')
 await writeFile(TARGET_CACHE, JSON.stringify({ version: 7, record: { identity: { formatVersion: 4 } } }))
@@ -153,12 +165,6 @@ const call = (body) => route.fetch(new Request(`http://127.0.0.1:19387${route.pa
 	body: JSON.stringify(body),
 }))
 
-const apiFetch = (body) => apiRoute.fetch(new Request(`http://127.0.0.1:19387${apiRoute.path}`, {
-	method: 'POST',
-	headers: { 'content-type': 'application/json' },
-	body: JSON.stringify(body),
-}))
-
 const response = await call({ sessionId: TARGET })
 const payload = await response.json()
 check('purge returned success', response.status === 200 && payload.ok === true, JSON.stringify(payload))
@@ -173,45 +179,31 @@ check('released the archive + pin records, and NEVER archived it',
 	&& !registryCalls.some(([m]) => m === 'archive'),
 	JSON.stringify(registryCalls))
 
-// --- The target is gone from its original home, and recoverable ------------
-check('throwaway session directory vacated', !existsSync(TARGET_DIR))
-check('throwaway cache file vacated', !existsSync(TARGET_CACHE))
-
-// The move, not the destroy, is what the user asked for: the bytes must still
-// exist somewhere this test can find and reclaim, or "undo" would be a lie.
-const trashEntries = existsSync(TRASH_DIR)
-	? (await readdir(TRASH_DIR, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name)
-	: []
-const ourEntry = trashEntries.find((name) => name.includes(SYNTHETIC_MARKER))
-check('the trashed session is recoverable under the trash root', ourEntry !== undefined,
-	`trash=${JSON.stringify(trashEntries)}`)
-if (ourEntry !== undefined) {
-	const entryDir = join(TRASH_DIR, ourEntry)
-	check('the trashed session kept its log bytes',
-		existsSync(join(entryDir, 'session', 'session.v4.jsonl.zstd')))
-	check('the trashed session kept its projection cache',
-		existsSync(join(entryDir, 'projection.json')))
-	check('the trash entry records where it came from',
-		existsSync(join(entryDir, 'meta.json'))
-		&& JSON.parse(await readFile(join(entryDir, 'meta.json'), 'utf8')).originalDir === TARGET_DIR)
+// --- The target is destroyed, not parked ------------------------------------
+// Permanent deletion is the contract now: the bytes must be GONE from the
+// original path and must not have appeared in the trash. If a build regressed
+// to move-to-trash, `TARGET_DIR` would be absent but the bytes would still be
+// sitting in the user's home — which is exactly what these two checks catch.
+check('throwaway session directory destroyed', !existsSync(TARGET_DIR))
+check('throwaway cache file destroyed', !existsSync(TARGET_CACHE))
+const trashResidue = []
+for (const dir of TRASH_DIRS) {
+	if (!existsSync(dir)) continue
+	for (const entry of await readdir(dir, { withFileTypes: true })) {
+		if (entry.isDirectory() && entry.name.includes(SYNTHETIC_MARKER)) trashResidue.push(`${dir}/${entry.name}`)
+	}
 }
-
-// --- Restore puts it back exactly where it was -----------------------------
-// This is the half of "undo" that has to work against production layout: the
-// directory must land back under its ORIGINAL project key, which the backend
-// never exposes and which only the manifest knows.
-if (ourEntry !== undefined) {
-	const restoreResponse = await apiFetch({ action: 'restore', entryId: ourEntry })
-	const restored = await restoreResponse.json()
-	check('restore returned success', restoreResponse.status === 200 && restored.ok === true,
-		JSON.stringify(restored))
-	check('restore put the session directory back at its original path', existsSync(TARGET_DIR))
-	check('restore put the projection cache back', existsSync(TARGET_CACHE))
-	check('restore emptied the trash entry', !existsSync(join(TRASH_DIR, ourEntry)))
-
-	// Re-trash it so the cleanup guard below has a single known shape to remove.
-	await apiFetch({ action: 'delete', sessionId: TARGET })
-}
+check('REGRESSION: the delete wrote nothing into the trash', trashResidue.length === 0,
+	JSON.stringify(trashResidue))
+check('the response carries no trash bookkeeping',
+	payload.entryId === undefined && payload.trashed === undefined, JSON.stringify(payload))
+// The post-delete re-check is wired into the live path: a session this fake
+// store evicts must report the re-check having run. The race itself (a flush
+// that lands AFTER our rm) is pinned in host-catalog-union-check; this suite
+// pins that against the production layout the delete leaves nothing behind.
+check('the re-check ran for a live delete and found nothing to re-take',
+	payload.evicted === true && payload.revived === false,
+	`evicted=${payload.evicted} revived=${payload.revived}`)
 
 // --- Everything else is untouched ------------------------------------------
 const after = await census()
@@ -232,26 +224,23 @@ check('cache count is unchanged', after.cache.length === before.cache.length,
 	`${before.cache.length} -> ${after.cache.length}`)
 check('workspace.json is byte-identical', workspaceHashAfter === workspaceHashBefore)
 
-// --- Cleanup guard: fail loudly if the throwaway ever survived --------------
-if (existsSync(TARGET_DIR) || existsSync(TARGET_CACHE)) {
-	await rm(TARGET_DIR, { recursive: true, force: true })
-	await rm(TARGET_CACHE, { force: true })
-	console.log('(cleaned up a leftover throwaway target)')
-}
-// The trash is outside `census()`'s reach, so a run that trashed but never
-// reclaimed would leak a directory here on every invocation. Remove every
-// entry this test's invented id could own — from every location a build might
-// have chosen, including the in-`sessions/` one a broken build would use.
+// --- Cleanup guard: leave no residue under ANY name a build could have chosen
+//
+// The old form removed the exact paths this test seeded (`TARGET_DIR` and
+// `TARGET_CACHE`). That is not enough: a red-verification mutation moves the
+// throwaway somewhere unpredictable — `dir + '.bak'`, a trash entry, a different
+// project directory — so the run asserted its failure correctly and then LEAKED
+// the bytes into the user's home. One such leftover became a phantom session
+// directory that cancelled out a real orphan cache in `path-resolution-check`'s
+// count comparison and turned that suite green while a defect was present.
+// Sweeping by marker covers every name a mutation could invent, because the
+// marker is in the id itself.
+const swept = sweepSyntheticResidue(HOME, TRASH_DIRS)
+if (swept.length > 0) console.log(`(swept ${swept.length} synthetic residue path(s) from the real home)`)
 for (const dir of TRASH_DIRS) {
-	if (!existsSync(dir)) continue
-	for (const entry of await readdir(dir, { withFileTypes: true })) {
-		if (entry.isDirectory() && entry.name.includes(SYNTHETIC_MARKER)) {
-			await rm(join(dir, entry.name), { recursive: true, force: true })
-			console.log('(cleaned up a leftover trash entry)')
-		}
-	}
 	// Leave no empty trash root behind either: the directory itself is state
 	// this test must not create for the user.
+	if (!existsSync(dir)) continue
 	const rest = await readdir(dir)
 	if (rest.length === 0) await rm(dir, { recursive: true, force: true })
 }

@@ -1,17 +1,18 @@
 # dsh-purge
 
-一个 DeepSeek Harness（DSH）插件：**把会话移进回收站**。
+一个 DeepSeek Harness（DSH）插件：**永久删除会话**。
 
-- 会话行 → 菜单最下方（`order: 500`，在官方 `archive` 400 之后）新增「移到回收站」
-- 点击后弹出二次确认弹窗，确认后日志目录与投影缓存被**移动**进回收站
-- 删除父会话时，其子代理子会话被**级联**一起移进回收站
+- 会话行 → 菜单最下方（`order: 500`，在官方 `archive` 400 之后）新增「删除会话」
+- 点击后弹出二次确认弹窗，确认后日志目录与投影缓存被**就地销毁**
+- 删除父会话时，其子代理子会话被**级联**一起销毁
 
-删除是**可恢复的**：文件只是被搬到 `<DSH_HOME>\.dsh-purge-trash\`，`meta.json` 里记着原始
-绝对路径，所以能原路移回。
+删除是**不可恢复的**：`rm -rf`，字节直接消失。确认弹窗的文案就是这么写的（「将被彻底清除，无法恢
+复」）——这句话在过去几个版本里曾经与行为不一致（那时是移进回收站），现在一致了。
 
-> **回收站目前没有界面入口。** 宿主侧的恢复 / 彻底删除 / 清空端点（`restore` / `purgeTrash` /
-> `emptyTrash`）与 `meta.json` 都还在，但按用户要求**整块界面已回退掉**（见下方「已回退的界面」），
-> 所以现在只能手动在文件管理器里处理回收站。回收站里的条目在超过保留期前不会被自动清除。
+> **回收站端点仍然保留，但不再被删除写入，也没有界面入口。** 宿主侧的 `restore` / `purgeTrash` /
+> `emptyTrash` / `cleanTrash` 与 `list` 里的 `trash` 字段都还在，它们操作 `<DSH_HOME>\.dsh-purge-trash\`
+> 里由 `meta.json` 描述的条目；只是现在的删除**不放东西进去**。保留它们是为了将来想接回「可恢复」
+> 形态时能直接接上。历史上确实有真人在界面里用过移动形态，那些存量条目仍在磁盘上。
 
 ## 为什么需要插件来做文件系统删除
 
@@ -26,31 +27,33 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 
 ## 删除到底动了什么
 
-「移到回收站」把两个物理产物**移动**到一个条目目录里，不是删除：
+`destroySession()` 把两个物理产物**就地销毁**：
 
-| 产物 | 原路径 | 回收站里的位置 |
+| 产物 | 路径 | 处置 |
 |---|---|---|
-| 会话目录 | `<DSH_HOME>\sessions\--<project-key>--\<encoded-id>\` | `<条目>\session\` |
-| 投影缓存 | `<DSH_HOME>\storages\session_projcache\sessions\<id>.json` | `<条目>\projection.json` |
+| 会话目录 | `<DSH_HOME>\sessions\--<project-key>--\<encoded-id>\` | `rm -rf` |
+| 投影缓存 | `<DSH_HOME>\storages\session_projcache\sessions\<id>.json` | `rm` |
 
-条目目录是 `<DSH_HOME>\.dsh-purge-trash\<14位时间戳>-<3位序号>-<encodeSegment(id)>\`，
-里面还有一个 `meta.json` 记着 **原始绝对路径**。
-
-**回收站必须是 `sessions\` 的兄弟目录，不能是它的子目录。** 否则 `findSessionDirs()` 会把回收站
-当成一个 project 目录重新找到：幂等分支 `alreadyGone` 不再成立，e2e 的 census 会把回收站里的会话
-当成「仍然存在」。这是本插件布局里唯一一个必须靠目录位置（而不是代码判断）来保证的性质。
-
-把回收站挪进 `sessions/` 的变红实测：`host-selftest` 崩溃（11 项 FAIL）、`e2e-real-home` 从 28/28
-掉到 18/21。**`path-resolution-check` 仍是 10/10** —— 它校验的是真实磁盘上路径推导的对错，不看
-回收站放在哪，所以它**不是**回收站布局的守卫（这一点我实测过，不是推断）。
-
-恢复时**按 `meta.json` 里记的 `originalDir` 原路移回**，不重新推导 project key——后端不暴露这个
-信息，而且项目列表改名后推导就会出错。移回后再调 `workspace.attachSession()` 重建注册表里的
-header 索引，行才会重新获得工作区分组。
+先定位（`findSessionDirs()` 扫过所有 project 目录，不硬编码 project key），再逐个
+`removeIfPresent()`（`rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 })`）。
 
 同时释放注册表引用：`unarchiveSession` + `unpinSession` + 对每个工作区 `detachSession`。
 
 **不碰** `attachments\`（内容寻址、无引用计数、可能被别的会话共享）。
+
+### 删除后还要复查一次（缓存复活竞态）
+
+`detachEntered` 发出 `session/disposed`，而投影缓存服务对它的回答是一次**异步** flush：在真实机器上
+实测，那次 flush 在我们 `rm` **之后 84 ms** 又把缓存文件写回了原路径。所以只做到上面的 `rm`，每删
+一个**活着的**会话就会在磁盘上留下一个永远没人认领的孤儿缓存。
+
+现在的流程是 **flush → 驱逐 → 删除 → 等一个宽限窗口 → 复查并再删一次**，复查结果如实回应在
+`revived` / `revivedDirs` / `revivedCache` 三个字段里。宽限窗口默认 300 ms，只在**真的驱逐过**会话时
+才付这个等待（冷会话不可能复活，不付）。
+
+**这是治标，不是治本。** 竞态窗口还在：flush 若晚于复查落地，孤儿仍然回来。治本要在宿主那个
+`session/disposed` 监听器里做（写完 dispose 之后的缓存本身就是错的），但那不属于本插件。
+`host-selftest` 用一个会真的迟到的假 flush（第 40 ms 写回，窗口 120 ms）钉住了这条路径。
 
 ## 删除后界面如何收尾
 
@@ -110,17 +113,18 @@ detachEntered(entry) {
 `emitDisposed` 会自动走宿主原本那条 `session/disposed` → `api-session/removed` 链路，
 浏览器因此通过**harness 自己的通路**被告知，而不是靠插件手搓事件。
 
-### 顺序：先驱逐，再移文件
+### 顺序：先驱逐，再删文件
 
-`detachEntered` 会发出 `session/disposed`，而销毁时的 flush 可能**把日志目录在原路径重新写回来**。
-所以流程是：
+`detachEntered` 会发出 `session/disposed`，而销毁时的 flush 可能**把日志目录与缓存在原路径重新写回
+来**。所以流程是：
 
-**flush → 驱逐 → 移走日志与缓存 → 释放注册表引用**
+**flush → 驱逐 → 删除日志与缓存 → 复查 → 释放注册表引用**
 
-`evictFromLiveStore()` 在驱逐前先调 `store.flush(session)`，把会话缓冲的内容落盘，
-之后移走的文件才不会被写回。注意这里说的是**移动**：如果顺序反了，`rename` 之后原路径会被
-dispose 时的 flush 重新创建成一个**空洞的目录**，而回收站里那份仍然是好的——症状是行消失了但
-磁盘上多出一个空会话目录。
+`evictFromLiveStore()` 在驱逐前先调 `store.flush(session)`，把会话缓冲的内容落盘，之后删掉的文件才不
+会被写回。如果顺序反了，`rm` 之后原路径会被 dispose 时的 flush 重新创建成一个**空洞的目录**——症状是
+行消失了但磁盘上多出一个空会话目录。这条顺序对永久删除比对移动更重要：移动至少把字节留在了回收站，
+删除一个被复活的目录就是**纯残留**。即便如此，异步的投影缓存 flush 仍然可能晚于我们的 `rm`，所以有
+上一节那个复查（见「删除后还要复查一次」）。
 
 ### 归档成员资格必须释放
 
@@ -153,7 +157,8 @@ header 读不出来时照常删除，存储故障绝不会变成误拦。
 所以 `purgeSession()` 在**驱逐之前**收集 descendants（父一旦离开 store，内存投影就没了，部分列表
 只会把子会话丢在盘上），回退到对持久化 header 图做**有界 BFS**（`origin === 'subagent' &&
 parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能看见孤儿的视角。然后每个子会话走同一个
-`trashSession()`；**单个子会话失败只记录，父会话的删除照常完成**。
+`destroySession()`；**单个子会话失败只记录，父会话的删除照常完成**。级联结果在 `cascaded` 数组里，
+每项是 `{ sessionId, removed, removedDirs }` 或 `{ sessionId, removed: false, reason }`。
 
 **子代理行在界面上仍然看不见。** 侧边栏不渲染子代理行，所以那些行在 UI 里根本无从清理。回退掉
 批量管理弹窗前，那里的列表走宿主 API，不受渲染过滤器约束，孤儿行还带「孤儿」徽章（判定键是宿主
@@ -181,7 +186,7 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
    （session-controller client.js:3618 → `handleSessionRemoved` → `remove` 变更）。驱逐确实会
    经 `detachEntered` → `emitDisposed` → `session/disposed` 走到同一条链路，但**只在
    `entry.announced === true` 时才发**（`if (entry.announced) this.emitDisposed(entry)`），而且
-   幂等分支（文件早已不在）根本不驱逐。所以 `trashSession` 的两个返回分支都**无条件**再发一次
+   幂等分支（文件早已不在）根本不驱逐。所以 `destroySession` 的两个返回分支都**无条件**再发一次
    `ctx.emit('api-session/removed', sessionId)`：这是补齐 `announced === false` 那一类会话，而不是
    重复劳动。
    注意这一步**必要但不充分**——宿主只要还持有该会话，下一次拉取就会把它加回来。
@@ -195,20 +200,21 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 
 ## 安全设计
 
-- **可恢复**：删除 = 移进回收站。日志目录与投影缓存被**移动**到 `<DSH_HOME>\.dsh-purge-trash\`，
-  `meta.json` 里记着原始绝对路径，所以能原路移回。行菜单上的那个操作不会销毁任何东西。
-  **但回收站现在没有界面入口**——宿主侧的恢复 / 彻底删除端点还在，界面按用户要求回退了，
-  所以要恢复只能手动按 `meta.json` 把目录搬回去。
+- **不可恢复，界面上唯一的安全网是确认弹窗**：删除 = `rm -rf` 会话目录 + `rm` 投影缓存。没有撤销，
+  没有回收站落点。行菜单上那一项在 `shell.overlay` 里打开一个确认弹窗（带会话标题），用户点「确认删
+  除」才会发出请求。因此**文案与行为必须一致**：弹窗写「将被彻底清除，无法恢复」，宿主就真的销毁。
+  历史上这两者曾经不一致（宿主移进回收站，文案说永久删除），现在这条由变红锚点
+  「回退成先移进回收站」钉住。
 - **拒绝子代理会话**（含每个侧边对话 Side Chat 线程）：宿主端硬拒绝，返回 `409 subagent-session`
   并带上父会话 id。侧边栏对 `origin === "subagent"` 的行永不渲染，所以菜单到不了它们上面；但路由
   可达，**只在 UI 里做的防线不算防线**。单独删掉一个侧边对话会让 better-sidebar 的标签页变成永远
   打不开的孤儿。判定只在读到**明确**的 `origin === 'subagent'` 时才拒绝——header 读不出来时照常
   删除，存储故障不会变成误拦。
-  （**父会话**删除时会级联清理它自己的子会话，见上文「子代理」一节；那条路径不经过这个拒绝。）
+  （**父会话**删除时会级联销毁它自己的子会话，见上文「子代理」一节；那条路径不经过这个拒绝。）
 - **拒绝运行中的会话**：用 harness 自己的准入水闸 `workspace/session-activity` 判定（运行中的回合、
   后台任务、子代理、定时提醒），回退到 `agents.get(id).status === 'running'`。删运行中的会话会让
-  下一个写入批次**静默复活**日志，因此硬拒绝并返回 409。回退掉批量弹窗前，那里的「全选」会
-  **跳过**运行中的行——批量请求里一条 409 不该让整批半途而废，但也更不该先把用户引到那里。
+  下一个写入批次**静默复活**日志，因此硬拒绝并返回 409。永久删除之下这条尤其重要：复活出来的是一
+  个字节已经没了的空会话。
 - **驱逐宿主内存里的会话**：删除前先 `flush`，再经 `SessionStore.liveEntryFor` +
   `detachEntered` 把会话移出宿主内存。`detachEntered` 是全代码库唯一的 `store.delete` 点，并会
   自动发出 `session/disposed`，所以浏览器是通过 harness 自己的通路被告知的。不驱逐的话，目录并集
@@ -217,24 +223,29 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 - **不暴露未鉴权端点**：路由走 `connection.fetch.register`，位于 Connection 的 `/api` 之内，
   Host/Origin 栅栏与浏览器会话 cookie 在处理器运行前就已应用；插件从不接触 token。
   （裸 `webServer.register` 在 DSH 里**没有**任何鉴权，破坏性操作绝不能用它。）
-- **路径穿越防护**：`sessionId` 先经白名单校验，再按持久化后端自己的 `encodeSegment` 转义；
-  回收站条目 id 也必须落在 `trashRoot()` 之下才允许操作。这道栅栏**不能只靠 `isSessionId`**：
-  它的字符类 `^[A-Za-z0-9._-]+$` 接受点，于是 `'..'` 与 `'.'` 都能通过，拼到回收站根上就会塌回
-  `<DSH_HOME>` 本身——那就是对真个 harness home 的递归删除。所以 `trashEntryFor` 自己再查一次
-  前缀包含关系，而且**必须查在这里**：`restore` 与 `purgeTrash` 都从这个门口解析 id。测试钉的是
-  `'..'` 与 `'.'`（`'../../evil'` 在 `isSessionId` 就被挡下，断言它其实测的是另一道闸）。
+- **路径穿越防护**：`sessionId` 先经白名单校验，再按持久化后端自己的 `encodeSegment` 转义；保留下来
+  的回收站端点里，条目 id 也必须落在 `trashRoot()` 之下才允许操作。这道栅栏**不能只靠
+  `isSessionId`**：它的字符类 `^[A-Za-z0-9._-]+$` 接受点，于是 `'..'` 与 `'.'` 都能通过，拼到回收站
+  根上就会塌回 `<DSH_HOME>` 本身——那就是对真个 harness home 的递归删除。所以 `trashEntryFor` 自己
+  再查一次前缀包含关系，而且**必须查在这里**：`restore` 与 `purgeTrash` 都从这个门口解析 id。测试钉
+  的是 `'..'` 与 `'.'`（`'../../evil'` 在 `isSessionId` 就被挡下，断言它其实测的是另一道闸）。
+  **这道栅栏是回退时被刻意保住的东西**：回退 `client.js` 到移动形态之前时，`index.js` 没有跟着回退，
+  就是因为回退它会把这道栅栏一起丢掉。
 - **标签/备注/优先级不写进会话日志**：它们存在 `<DSH_HOME>\.dsh-purge\state.json`。写进日志会让
   模型在下一轮读到，从而改变对话本身的含义——那是 UI 状态，不是对话内容。
-  **注意：这套宿主 API（`deleteMany` / `annotate` / `settings` / `cleanTrash` / `restore` /
-  `purgeTrash` / `emptyTrash`）现在没有界面调用方**——上一版的「会话管理」设置页与后来的批量管理
-  弹窗都被回退了，宿主端点还在。要么删掉它们，要么给它们一个新的入口。
+- **宿主端点比界面多**：`deleteMany` / `annotate` / `settings` / `cleanTrash` / `restore` /
+  `purgeTrash` / `emptyTrash` 与 `list` 的 `trash` 字段**都还活着，但没有任何界面调用方**——上一版的
+  「会话管理」设置页与后来的批量管理弹窗都被回退了。回收站那一组（`restore` / `purgeTrash` /
+  `emptyTrash` / `cleanTrash` / `trash`）现在也不再有写入者：删除不往回收站放东西了。保留它们是有意
+  识的——用户抱怨的一直是界面不是 API，将来接回「可恢复」形态时这些端点直接可用。测试仍然覆盖它们
+  （条目由测试自己按 `meta.json` 的形状造，不再靠删除顺带产生）。
 
 ## 结构
 
 ```
 package.json        清单：dsh.bundle.patch + dsh.client
 cordis.patch.yml    插入宿主行
-index.js            宿主半：回收站引擎 + 级联清理 + /api 路由（1322 行）
+index.js            宿主半：永久删除引擎 + 级联清理 + 复查 + /api 路由（1308 行）
 client.js           客户端半：一行菜单项 + 确认弹窗（869 行，plain JS，无构建步骤）
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
@@ -255,15 +266,31 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 ## 已回退的界面
 
 会话行菜单里的「批量管理…」（`order: 450`）与它打开的弹窗（会话页签的批量移入、回收站页签的
-恢复 / 彻底删除 / 清空）**已整体回退**，`client.js` 从 1508 行回到 869 行。宿主侧的
-`restore` / `purgeTrash` / `emptyTrash` / `deleteMany` / `annotate` / `settings` / `cleanTrash`
-端点与 `.dsh-purge\state.json` **全部保留未删**——它们是可用代码，删掉宿主是更大更险的改动。
-代价必须如实说出：这些端点现在**没有任何界面调用方**。
+恢复 / 彻底删除 / 清空）**已整体回退**，`client.js` 从 1508 行回到 869 行，只剩一行菜单项与确认
+弹窗。宿主侧的 `restore` / `purgeTrash` / `emptyTrash` / `deleteMany` / `annotate` / `settings` /
+`cleanTrash` 端点与 `.dsh-purge\state.json` **全部保留未删**——它们是可用代码，删掉宿主是更大更险
+的改动。代价必须如实说出：这些端点现在**没有任何界面调用方**，而且自永久删除回归后，回收站那一组
+连**写入者**都没有了。
 
 回退同时删掉了 17 条只守这套弹窗的变红锚点（选中的清空、批量 settle、占用大小、孤儿/运行中徽章、
 回收站行的恢复按钮、标题回退、副标题、全选、页签、两处确认……），因为没有对应实现可注入了。
 留下的是本插件另一条独立的回归线：收尾必须查目录成员资格、必须发移除中继、`settings.section`
 不得复活。
+
+## 一个被回退取消的产品决策（为什么现在是永久删除）
+
+删除语义在这条线上摇摆过三次，记录在这里以免第四次把它摇回去：
+
+1. 最初的目标就是**永久删除 + 确认弹窗**（`dfac224` 之前）。
+2. 用户报告「点击删除会归档，点击删除归档也没用」，修复驱逐之后语义被改成**移进回收站**
+   （`b8c865f`）。当时否决永久删除的理由有两条：① 用户最初的硬需求里有「撤销」；② **没有界面的
+   回收站严格劣于永久删除**——文件只进不出，是用户点名不可接受的「理论上正确但没用」。
+3. 界面回退（`2b83ef8`）把回收站的界面入口删掉了，于是第 ② 条**成了现状**：说销毁不销毁、占着盘、
+   还没有恢复入口。否决永久删除的前提被回退自己取消了，所以语义回到永久删除。
+
+**代价也要如实说：这一版没有撤销。** 将来若要接回「可恢复」形态，宿主端的回收站端点与
+`meta.json` 形状都还在，测试里 `seedTrashEntry` 就是它的夹具——把 `destroySession` 换回搬运、给端点
+找一个入口即可，不需要重新发明。
 
 ## 数据来源的一个坑
 
@@ -271,7 +298,8 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 `type, version, id, createdAt, cwd, isSeeded, delegationDepth, agentPreset`（subagent 另有
 `parentSession, origin`）。**没有 title 字段。** 标题是客户端从日志事件折出来的，只存在于
 `sessions.list.byId[id].displayTitle`。确认弹窗不自己去查这张表：菜单行从 owner props 直接拿到
-`displayTitle` 再写进请求——行本来就带着它，省掉一次按 id 关联。
+`displayTitle`，只用于在弹窗里告诉用户「删的是哪一条」——行本来就带着它，省掉一次按 id 关联。
+**标题不再随请求发给宿主**：它曾经只是为了写回收站的 `meta.json`，而永久删除没有 manifest。
 
 ## 哪些部分没有经过真实的界面验证
 
@@ -286,31 +314,32 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
   手感没有人验证过。
 
 **已经由真实文件系统验证过的**是另一侧：`e2e-real-home.mjs` 在真实 `DSH_HOME` 里建一个发明的
-会话、真的把它移进回收站、真的恢复回来、再真的删掉，并逐字节比对其余真实会话没被碰过。宿主侧的
-行为是实测的，客户端侧的**呈现**不是。
+会话、真的把它删掉，断言它的目录与缓存**都从磁盘上消失了**、**回收站里没有它的条目**，并逐字节
+比对全部其余真实会话目录、缓存文件与 `workspace.json` 没被碰过。宿主侧的行为是实测的，客户端侧
+的**呈现**不是。
 
 如果你愿意试一次：**重启 DSH**（客户端半改动要刷新页面，宿主半改动必须重启），然后看会话行菜单
-最下面那一项「移到回收站」，以及点它之后弹出的确认弹窗。任何一处不对，把看到的现象告诉我，我按
-根因改。
+最下面那一项「删除会话」，以及点它之后弹出的确认弹窗。**注意这一版是 `rm -rf`，删下去就没有
+了**——请只在专门创建的测试会话上试。任何一处不对，把看到的现象告诉我，我按根因改。
 
 ## 测试
 
 ```powershell
-node test/guard-check.mjs                 # 自测护栏本身，9 项
-node test/host-selftest.mjs               # 假 DSH_HOME：回收站、级联、管理 API、批量、注释，85 项
+node test/guard-check.mjs                 # 自测护栏本身（含清扫的安全边界），21 项
+node test/host-selftest.mjs               # 假 DSH_HOME：永久删除、级联、复查、管理 API、批量、注释，93 项
 node test/client-selftest.mjs             # 桩 React 驱动：菜单行与确认弹窗，40 项
 node test/path-resolution-check.mjs       # 对真实磁盘验证路径推导，10 项
-node test/e2e-real-home.mjs               # 对真实 home 跑真代码（含存放与恢复），28 项
+node test/e2e-real-home.mjs               # 对真实 home 跑真代码（销毁 + 断言回收站里没有它），23 项
 node test/service-contract-check.mjs      # 对 asar 里的真源校验契约，33 项
 node test/settle-check.mjs                # 删除后收尾逻辑的回归测试，16 项
 node test/catalog-refresh-check.mjs       # 目录并集机制与收尾契约，10 项
-node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序，30 项
+node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序 + 缓存复活竞态，37 项
 node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 项
 ```
 
-共 **275 项**，其中 `path-resolution-check.mjs` 的一个断言在**这台机器上当前是红的**（见上节
-「一个已知的活体删除竞态」），其余 274 项全绿。那个红不是回退造成的：会话开始时它是 10/10，
-真人在界面里删了一个活会话之后才变红。
+共 **297 项**，其中 `path-resolution-check.mjs` 的一个断言在**这台机器上当前是红的**（见上节
+「磁盘上的历史残留」——那是真人数据上的旧残留，需要用户点头才清），其余 296 项全绿。那个红不是回退造成
+的：会话开始时它是 10/10，真人在界面里删了一个活会话之后才变红。
 
 `service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`
 读真源码**——它断言的全是本插件不拥有的代码（哪个服务发布哪个方法、可见性过滤器拿归档 id 怎么办、
@@ -318,14 +347,14 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 代码无关的脆弱点，已消除。
 
 每个回归套件都做过**变红验证**——把旧实现或错误实现放回去，确认它真的抓得住这个 bug，而不是碰巧通过。
-表中的每个数字都是实测的，可以一次复现：`node .scratch/redverify-all.mjs`（18 个变异）与
+表中的每个数字都是实测的，可以一次复现：`node .scratch/redverify-all.mjs`（22 个变异）与
 `node .scratch/redverify-extra.mjs`（4 个），各自做「注入 → 跑 → 还原 → 再跑」，末行分别打印
-`caught=18 missed=0` 与 `caught=4 missed=0`。判定是**每个变异单独注入**时做的；一次注入多个变异会
+`caught=22 missed=0` 与 `caught=4 missed=0`。判定是**每个变异单独注入**时做的；一次注入多个变异会
 互相掩盖，所以不能合并跑。
 
 `.scratch/check-anchors.mjs` 另外校验锚点本身：每个变异必须**恰好命中一次**。命中 0 次说明锚点已
 随代码腐烂，命中 >1 次更危险——`String.replace` 只替第一处，变异会静静注入到别处而报告仍写「已捕获」。
-当前是 `22/22 anchors match exactly once`。
+当前是 `26/26 anchors match exactly once`。
 
 **一个必须知道的坑**：这台机器上 `core.autocrlf=true`，所以 `git checkout <rev> -- <file>` 会把
 LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多行锚点**假死**，报告却说覆盖率腐烂了。
@@ -336,25 +365,31 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 
 | 变异（把什么放回去） | 抓到它的套件 | 注入后 | 还原后 |
 |---|---|---|---|
-| 不驱逐活会话，只删文件 | `host-catalog-union-check.mjs` | 20/30 | 30/30 |
-| 　同上 | `host-selftest.mjs` | 80/85 | 85/85 |
-| 把驱逐挪到移走文件之后（顺序反了） | `host-catalog-union-check.mjs` | 21/30 | 30/30 |
-| 　同上 | `host-selftest.mjs` | 82/85 | 85/85 |
-| 保留归档成员资格（把归档当隐藏手段） | `host-selftest.mjs` | 83/85 | 85/85 |
-| 　同上 | `host-catalog-union-check.mjs` | 29/30 | 30/30 |
-| `isLive` 只查 `agents` | `host-catalog-union-check.mjs` | 29/30 | 30/30 |
-| 　同上 | `host-selftest.mjs` | 84/85 | 85/85 |
-| 去掉 subagent 拒绝（路由可直接删子会话） | `host-selftest.mjs` | 81/85 | 85/85 |
-| 去掉回收站条目路径栅栏（路径穿越） | `host-selftest.mjs` | 84/85 | 85/85 |
-| 不级联清理子代理子会话 | `host-selftest.mjs` | 77/85 | 85/85 |
-| 不回退到 header 图，只看 `listDescendants` | `host-selftest.mjs` | 77/85 | 85/85 |
-| 回收站放进 `sessions/` 之内 | `host-selftest.mjs` | 崩溃（11 项 FAIL） | 85/85 |
-| 　同上 | `e2e-real-home.mjs` | 18/21 | 28/28 |
-| 恢复时重新推导 project key（不用 manifest 原路径） | `host-selftest.mjs` | 84/85 | 85/85 |
-| 批量删除遇错即中断整批 | `host-selftest.mjs` | 崩溃（4 项 FAIL） | 85/85 |
-| 清空标签/备注/优先级后仍留一行状态 | `host-selftest.mjs` | 82/85 | 85/85 |
-| 保留期清理忽略时间窗口 | `host-selftest.mjs` | 84/85 | 85/85 |
-| 孤儿判定过度标记（凡 subagent 皆孤儿） | `host-selftest.mjs` | 84/85 | 85/85 |
+| 不驱逐活会话，只删文件 | `host-catalog-union-check.mjs` | 24/37 | 37/37 |
+| 　同上 | `host-selftest.mjs` | 86/93 | 93/93 |
+| 把驱逐挪到删文件之后（顺序反了） | `host-catalog-union-check.mjs` | 27/37 | 37/37 |
+| 　同上 | `host-selftest.mjs` | 88/93 | 93/93 |
+| 保留归档成员资格（把归档当隐藏手段） | `host-selftest.mjs` | 91/93 | 93/93 |
+| 　同上 | `host-catalog-union-check.mjs` | 36/37 | 37/37 |
+| `isLive` 只查 `agents` | `host-catalog-union-check.mjs` | 36/37 | 37/37 |
+| 　同上 | `host-selftest.mjs` | 92/93 | 93/93 |
+| 去掉 subagent 拒绝（路由可直接删子会话） | `host-selftest.mjs` | 88/93 | 93/93 |
+| 去掉回收站条目路径栅栏（路径穿越） | `host-selftest.mjs` | 92/93 | 93/93 |
+| 不级联清理子代理子会话 | `host-selftest.mjs` | 86/93 | 93/93 |
+| 不回退到 header 图，只看 `listDescendants` | `host-selftest.mjs` | 86/93 | 93/93 |
+| 回收站放进 `sessions/` 之内 | `host-selftest.mjs` | 81/93 | 93/93 |
+| 恢复时重新推导 project key（不用 manifest 原路径） | `host-selftest.mjs` | 92/93 | 93/93 |
+| **删除只清目录不清缓存（磁盘泄漏）** | `host-catalog-union-check.mjs` | 34/37 | 37/37 |
+| 　同上 | `host-selftest.mjs` | 90/93 | 93/93 |
+| **去掉删除后的复查（孤儿缓存回来了）** | `host-selftest.mjs` | 91/93 | 93/93 |
+| 　同上 | `host-catalog-union-check.mjs` | 34/37 | 37/37 |
+| **复查不清缓存只清目录** | `host-selftest.mjs` | 91/93 | 93/93 |
+| **回退成先移进回收站（文案与行为又不一致）** | `host-selftest.mjs` | 91/93 | 93/93 |
+| 　同上 | `e2e-real-home.mjs` | 22/23 | 23/23 |
+| 批量删除遇错即中断整批 | `host-selftest.mjs` | 崩溃（4 项 FAIL） | 93/93 |
+| 清空标签/备注/优先级后仍留一行状态 | `host-selftest.mjs` | 90/93 | 93/93 |
+| 保留期清理忽略时间窗口 | `host-selftest.mjs` | 90/93 | 93/93 |
+| 孤儿判定过度标记（凡 subagent 皆孤儿） | `host-selftest.mjs` | 92/93 | 93/93 |
 | 客户端收尾又去 `archiveSession`（上一版的真实回归） | `delete-visibility-check.mjs` | 12/14 | 14/14 |
 | 不看目录成员资格，无条件报成功 | `settle-check.mjs` | 10/16 | 16/16 |
 | 行没消失却不给任何提示（通知不弹） | `client-selftest.mjs` | 37/40 | 40/40 |
@@ -364,6 +399,10 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 | 收尾完全不动目录（不拉取） | `catalog-refresh-check.mjs` | 6/10 | 10/10 |
 | 　同上 | `delete-visibility-check.mjs` | 12/14 | 14/14 |
 | 收尾不发移除中继 | `catalog-refresh-check.mjs` | 9/10 | 10/10 |
+
+加粗的四条是永久删除形态自带的变异。其中「保留期清理忽略时间窗口」在改成永久删除**曾经一度失去
+覆盖**——因为删除不再往回收站放条目，`cleanTrash` 无从可扫。修法是让测试**自己造**条目
+（`host-selftest.mjs` 的 `seedTrashEntry()`），而不是放弃这条断言。这是这次改动里最容易做错的一步。
 
 回退掉「批量管理」弹窗时，另外 17 条只守那套弹窗的变异（占用大小、孤儿/运行中徽章、回收站行的
 恢复按钮、标题回退、副标题、全选、页签、两处确认……）**一并删除**，因为没有对应实现可注入了。
@@ -380,14 +419,24 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
   行恰好就是孤儿，于是「凡 subagent 皆孤儿」也一样过。修法是加一个**父仍在的子代理**作对照
   （`client-selftest.mjs` 夹具里的 `session-child`，父是 `session-test`）。
 
-还有一条**必须诚实说明**：`path-resolution-check.mjs` 对「回收站放进 `sessions/`」这个变异**不敏感**
-（它仍是 10/10）。它检查的是真实磁盘上路径推导的对错，不检查回收站放在哪。所以它**不是**回收站布局
-的守卫，回收站布局由 `host-selftest` 与 `e2e-real-home` 守。
+- **数量相等不等于一一对应**。这一条是刚刚在 `path-resolution-check.mjs` 上真遇到的：它原来断言
+  `cacheFiles.length === dirsExpected`，而磁盘上同时存在**一个孤儿缓存**（会话目录已销毁，缓存被宿主
+  的异步 dispose flush 写回原路径）和**一个幻影目录**（red-verify 变异把合成会话改名成 `.bak` 后泄漏
+  在真实 home 里），两者**恰好抵消**，于是那条确实有缺陷的机器上报出 `23 vs 23` 全绿。改成集合比较
+  （`CACHE WITHOUT DIR`）后它立刻红了并点名了肇事者。计数断言把两类相反的错误抹平，是比漏测更糟的
+  东西——它会主动掩盖缺陷。同一个泄漏的根治在 `test/guard.mjs` 的 `sweepSyntheticResidue`：按合成标记
+  清扫，而不是只删测试自己种下的那几个精确路径。
 
-### 一个已知的活体删除竞态（当前唯一一个红）
+还有一条**必须诚实说明**：`path-resolution-check.mjs` 对「回收站放进 `sessions/`」这个变异**不敏感**。
+它检查的是真实磁盘上路径推导的对错，不检查回收站放在哪。而且自从删除改为就地销毁，**没有任何东西
+再把会话放进回收站**，所以 `e2e-real-home` 对这个变异也不再敏感（实测 23/23）；回收站布局现在只影响
+保留下来的回收站端点，由 `host-selftest` 单独守（注入后 81/93）。
 
-`path-resolution-check.mjs` 现在在这台机器上是 **9/10**，断言 `session dirs and cache files
-correspond`（`21 dirs vs 22 cache files`）。根因不在本插件，但由本插件触发：
+### 磁盘上的历史残留（当前唯一一个红）
+
+`path-resolution-check.mjs` 现在在这台机器上是 **9/10**，断言 `no projection cache outlives its
+session directory`（点名 `CACHE WITHOUT DIR: ["session-60c9e168-..."]`）。根因不在本插件，但由
+**旧版**本插件触发：
 
 - **证据**：会话 `session-60c9e168-566b-4662-960b-a72af98cd6d2` 的目录已在回收站里
   （`meta.json.trashedAt = 1791860999644`，即 2026-10-13T03:09:59.644Z），但它的投影缓存
@@ -395,24 +444,22 @@ correspond`（`21 dirs vs 22 cache files`）。根因不在本插件，但由本
   **03:09:59.728Z——搬运之后 84ms 被重新写出**。
 - **机制**：`dsh-session-projection-cache/lib/index.js:316-320` 监听 `session/disposed` 后调
   `flushSoft(session, "detach")`，而 `flushSoft`(:331) → `write`(:266) → `put`(:270) 是异步的。
-  本插件在搬运**之前**驱逐（顺序是对的，`index.js:394-399` 有注释解释为什么必须先驱逐），驱逐触发的
-  disposed 监听器于是**来得及在缓存被搬走之后把它又写回原路径**。所以每删一个**活着的**会话，就在
-  磁盘上留一份孤儿缓存（本例 2.7 MB）。
-- **对恢复无害（已实证）**：`restoreTrashEntry` 移回 `projection.json` 时目标是那个已复活的文件，
-  而 `movePath` 用的 `rename` 在本机会**覆盖**目标（探针 `.scratch/probe-orphan-cache-restore.mjs`
-  第一部分直接证明），所以恢复仍返回 `200`、`cacheRestored: true`。缓存退回到较旧的检查点，
-  而按该服务自己的契约这是安全的（「The view is as stale as the last durable checkpoint but never
-  wrong」，冷读会重折并回写）——**代价是浪费字节，不是丢数据**。
-- **为什么没顺手改**：这两条断言与 2.7 MB 都落在**用户的真实数据**上（那是真人在界面里删掉的会话，
-  不是测试残留）。在没有得到同意之前不动真实磁盘，也不为了变绿去弱化一条**确实抓住了真实缺陷**的
-  断言。候选修法两条都还没做：① 插件在搬运后复查并删除复活的缓存（治标）；② 让宿主不要在
-  `session/disposed` 之后写缓存（治本，但不属于本插件）。
+  本插件在搬运**之前**驱逐（顺序是对的），驱逐触发的 disposed 监听器于是**来得及在缓存被搬走之后
+  把它又写回原路径**。所以旧版每删一个**活着的**会话，就在磁盘上留一份孤儿缓存（本例 2.7 MB）。
+- **已经治标（本次改动）**：`destroySession` 在删除之后等一个宽限窗口再复查并删掉复活的缓存，
+  见「删除后还要复查一次」一节。**新删除不再增加残留**，但已经躺在盘上的那份历史残留仍然让它红。
+- **清空回收站治不了这条红**（这点容易被误判）：那份孤儿缓存在 `storages\session_projcache\sessions\`
+  的**原路径**上，而回收站条目在 `<DSH_HOME>\.dsh-purge-trash\` 下——`emptyTrash` 搬不到它。要让它
+  变绿必须**单独删掉那个缓存文件**本身。它是回收站里那条 `session-60c9e168` 的同一份残留，所以在
+  用户同意清空回收站之后一并清掉是自然收尾，但这是**两次不同的删除**，不要把它们混为一谈。
+- **仍然没有治本**：竞态窗口本身还在宿主那一侧（写完 dispose 之后的缓存就是错的），但不属于本
+  插件能改的范围。若宿主把窗口拉得比 300 ms 还长，孤儿会回来。
 
 三行值得单独说：
 
 - **必须驱逐，不能靠归档。** 归档视图用的是 `case "only"`，归档的行在那里照样渲染——归档是搬家，
   不是删除。这是本插件上一版的真实回归，也是用户报告的「点击删除会归档」。去掉驱逐后
-  `host-catalog-union-check` 从 30/30 掉到 20/30。
+  `host-catalog-union-check` 从 37/37 掉到 24/37。
 - **`isLive` 必须同时查 `ctx.sessions` 和 `ctx.agents`**。只查 agent 会漏掉「挂在 store 里但
   没有 agent」的会话，于是宿主会报 `wasLive: false`。
 - **`settle` 必须按目录成员资格判断成功**。驱逐之后 id 就该离开目录；如果它没离开，界面必须
@@ -422,7 +469,8 @@ correspond`（`21 dirs vs 22 cache files`）。根因不在本插件，但由本
 同时满足 `default`（要 `!archived`）与 `only`（要 `archived`）。
 
 `e2e-real-home.mjs` 会**在真实 harness home 里**创建一个专门发明的会话 id（不可能与真实会话冲突），
-删除它，并断言其余全部真实会话目录、缓存文件与 `workspace.json` **逐字节不变**。
+真的把它销毁，断言它的目录与缓存都从磁盘消失、回收站里没有它的条目，并逐字节比对其余全部真实会话
+目录、缓存文件与 `workspace.json` **不变**。
 
 ## 与同类插件的对比
 
@@ -433,25 +481,32 @@ correspond`（`21 dirs vs 22 cache files`）。根因不在本插件，但由本
 | | dsh-purge（本插件） | lsz-asd/dsh-plugin-session-delete | hkkz9522/dsh-session-manager | dream12347/dsh-session-manager |
 |---|---|---|---|---|
 | 版本 / star | 本地开发中 | v0.3.1 / 40–41★ | v0.6.3 / 41★ | v0.2.2 / 73★ |
-| 删除语义 | **移入回收站**（可恢复） | 永久 `rm -rf` | 永久 `rm` | `rename` 进回收站（有 `TRASH_LIMIT = 10`，最旧自动清除） |
-| 撤销 | 回收站恢复 + 原路移回 | **无** | **无** | 有（限 10 条） |
-| 批量删除 | 有（串行、逐条报错、失败不中断整批） | **无**（只支持单会话） | 有（id 去重、上限 200、逐条 success/skipped/failed） | 有 |
+| 删除语义 | **永久删除**（就地 `rm -rf`，不可恢复） | 永久 `rm -rf` | 永久 `rm` | `rename` 进回收站（有 `TRASH_LIMIT = 10`，最旧自动清除） |
+| 撤销 | **无**（回收站端点保留但删除不再写入，也没有界面） | **无** | **无** | 有（限 10 条） |
+| 批量删除 | 有（串行、逐条报错、失败不中断整批）**无界面** | **无**（只支持单会话） | 有（id 去重、上限 200、逐条 success/skipped/failed） | 有 |
 | 占用大小 | **有**（`sizeBytes` 在宿主 `list` API 里；弹窗已回退，现在无界面显示） | **无** | **无**（host/client 都没有 `sizeBytes`） | **无** |
 | 搜索 | **无界面**（宿主有 `annotate`/`list` API，但上一版的设置页被删了） | **无** | 有（标题/id/备注/标签，**从不读聊天记录**） | **无**（130KB client 里 `search` 零命中） |
 | 标签 / 备注 / 优先级 | **无界面**（宿主 API 与 `state.json` 都还在，只是没有入口了） | **无** | 有（标签≤20×32 字、备注 2000 字、优先级 1–5、收藏、稍后复审） | **无** |
 | 孤儿 subagent 清理 | **级联 + 宿主可见**（`listDescendants` 回退到 header 图 BFS；弹窗回退后无 UI 列表） | **无**（零 `subagent`/`origin`/`parentSession` 引用） | **主动排除**（列表过滤 `origin !== 'subagent'`，删除 `subagent-skip`）→ 孤儿永远清不掉 | 可逐个清理孤儿，**不级联** |
-| 投影缓存处理 | **一起搬走并恢复** | 不涉及 | 不涉及 | **无**（grep `projcache`/`projection` 只剩一句 type-only 注释） |
-| 界面位置 | 会话行菜单**一行**（slot，order 500）：移到回收站；批量管理弹窗已回退 | 会话行菜单项——**用 MutationObserver 按标题文本注入 DOM，不是 slot 注册** | 会话头部 + 侧边栏底部面板 + Plugins 设置项（**无 `settings.section` 页**） | 头部 + `settings.section`（id `dsh-delete-session`，order 60）+ stats/pause/continue/fork |
+| 投影缓存处理 | **一起销毁**，且**删除后复查并再删一次复活的缓存**（宿主异步 dispose flush 的竞态） | 不涉及 | 不涉及 | **无**（grep `projcache`/`projection` 只剩一句 type-only 注释） |
+| 界面位置 | 会话行菜单**一行**（slot，order 500）：删除会话；批量管理弹窗已回退 | 会话行菜单项——**用 MutationObserver 按标题文本注入 DOM，不是 slot 注册** | 会话头部 + 侧边栏底部面板 + Plugins 设置项（**无 `settings.section` 页**） | 头部 + `settings.section`（id `dsh-delete-session`，order 60）+ stats/pause/continue/fork |
 | 构建步骤 | **无**（纯 JS `client.js`） | 无 | 无 | **有**（`pnpm build` = `tsdown && tsc`，`lib/` 是提交产物，改源码必须重建并提交） |
 
-**本插件独有的一格**是这一组**同时**成立：可恢复回收站且**日志目录与投影缓存一起搬**、`meta.json`
-记**原始绝对路径**、孤儿 subagent 级联清理、字节级占用大小（宿主 `list` API 仍返回，界面已回退）。
-三家没有一家同时有这几项——最近的 `dream12347` 有回收站但没有字节级大小，也没有任何缓存处理；
-`hkkz9522` 有批量但**永久删除且主动无视 subagent**。
+**本插件独有的一格**是这一组**同时**成立：删除父会话时**级联销毁孤儿 subagent 子会话**（用有界
+header 图 BFS 看见 `listDescendants` 看不见的孤儿）、**投影缓存一起销毁**并**复查宿主异步 dispose
+flush 复活的缓存**、日志目录**离开目录并集**（驱逐 `SessionStore`，两个视图同时消失）、注册表引用
+（archive / pin / workspace 成员）全部释放、点击陈旧行**幂等自愈**。三家没有一家同时有这几项——
+`lsz-asd` 同样永久删除但既不级联也不管投影缓存；`hkkz9522` 有批量但**主动无视 subagent**，孤儿永远
+清不掉；`dream12347` 有回收站但没有字节级大小，也没有任何缓存处理。
 
-**上一版还多一项标签/备注/优先级，那是本插件现在唯一落后 `hkkz9522` 的地方**：宿主 API、
-`state.json` 与 8 条自测都还在，但界面随设置页一起删掉了（按用户要求）。删的时候先试的是
-「把编辑器塞进表格单元格」，在 720px 内容列里必然溢出——那是**位置错了，不是功能错了**。
+**现在落后的一项要说清楚：撤销。** 改成永久删除之后，本插件与 `dream12347`（回收站限 10 条）相比
+少了恢复能力，与 `lsz-asd` 打平。宿主侧的回收站端点与 `meta.json` 形状都还在，所以这不是能力缺失
+而是入口缺失——想接回「可恢复」形态，把 `destroySession` 换回搬运、给端点找一个界面即可。为什么
+现在选永久删除，见上文「一个被回退取消的产品决策」。
+
+**另外落后的一项还有标签/备注/优先级**：宿主 API、`state.json` 与 8 条自测都还在，但界面随设置页
+一起删掉了（按用户要求）。删的时候先试的是「把编辑器塞进表格单元格」，在 720px 内容列里必然溢出——
+那是**位置错了，不是功能错了**。
 
 代价也要说清楚：本插件的产品成熟度最低（没有工作区移动、没有收藏、没有 stats），而且行菜单操作
 **故意拒绝运行中与 subagent-origin 的会话**，所以「清理一个正在跑的 Side Chat」不是一键操作——这是
@@ -469,17 +524,17 @@ correspond`（`21 dirs vs 22 cache files`）。根因不在本插件，但由本
 本插件的决策过程（含被否决的备选与未决问题）见 `.scratch/dsh-purge/map.md`；
 术语定义见 `GLOSSARY.md`。
 
-复现上面那两张表只要两条命令（都在 `.scratch/` 里，已随仓库提交）：
+复现上面那两张表只要四条命令（都在 `.scratch/` 里，已随仓库提交）：
 
 ```powershell
-node .scratch/run-all.mjs          # 跑全部十个套件，末行 ALL GREEN
-node .scratch/redverify-all.mjs    # 18 个变异逐个注入，末行 caught=18 missed=0
+node .scratch/run-all.mjs          # 跑全部十个套件；path-resolution 那条红见上节，其余全绿
+node .scratch/redverify-all.mjs    # 22 个变异逐个注入，末行 caught=22 missed=0
 node .scratch/redverify-extra.mjs  # 另外 4 个收尾类变异，末行 caught=4 missed=0
-node .scratch/check-anchors.mjs    # 22 个锚点是否各自恰好命中一次
+node .scratch/check-anchors.mjs    # 26 个锚点是否各自恰好命中一次
 ```
 
 `.scratch/check-anchors.mjs` 是给变红验证自身的护栏：它**直接 import 上面两个脚本的 `MUTATIONS`**
-（单一来源，抄一份就会漂），断言每个注入锚点在源码里**恰好命中一次**（`22/22`）。命中 0 次是锚点
+（单一来源，抄一份就会漂），断言每个注入锚点在源码里**恰好命中一次**（`26/26`）。命中 0 次是锚点
 腐烂，命中 2 次更险——`String.replace` 只替第一个，变异会静静注入到别处，而报告仍然写「已捕获」。
 两种情况都算失败，都不计入 `caught`。
 

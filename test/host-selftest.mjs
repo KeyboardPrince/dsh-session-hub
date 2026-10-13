@@ -66,6 +66,9 @@ await writeFile(join(HOME, 'storages', 'workspace.json'), JSON.stringify({
 
 // Redirect the harness home before the plugin is imported.
 process.env.DSH_HOME = HOME
+// Collapse the reaper's grace window from the production 300 ms to something a
+// suite can pay per delete; the late-flush simulation below lands inside it.
+process.env.DSH_PURGE_REAP_MS = '120'
 
 const { apply } = await import('../index.js')
 
@@ -182,9 +185,25 @@ const sessionsStore = {
 		if (!liveEntries.has(entry.id)) return
 		liveEntries.delete(entry.id)
 		if (entry.announced) disposed.push(entry.id)
+		// The projection-cache service answers `session/disposed` with an
+		// asynchronous flush. When told to, reproduce it on a later tick — late
+		// enough to land AFTER the plugin's `rm`, which is the documented real
+		// behaviour (84 ms on this machine) and the reason the delete re-checks.
+		if (flushOnDispose === entry.id) {
+			setTimeout(() => {
+				const cache = join(HOME, 'storages', 'session_projcache', 'sessions', `${entry.id}.json`)
+				lateFlushAfterRm = !existsSync(cache)
+				void writeFile(cache, '{"version":7}')
+			}, 40)
+		}
 	},
 	async flush() { /* nothing buffered in the fake */ },
 }
+
+/** When set to a session id, the fake store rewrites its cache on a later tick. */
+let flushOnDispose = null
+/** Whether the simulated late flush observed the cache already deleted. */
+let lateFlushAfterRm = false
 
 apply(ctx)
 
@@ -272,24 +291,63 @@ const trashIds = async () => {
 }
 const entryFor = async (sessionId) => {
 	for (const name of await trashIds()) {
-		const manifest = JSON.parse(await readFile(join(TRASH, name, 'meta.json'), 'utf8'))
+		let manifest
+		try {
+			manifest = JSON.parse(await readFile(join(TRASH, name, 'meta.json'), 'utf8'))
+		} catch {
+			continue
+		}
 		if (manifest.sessionId === sessionId) return { entryId: name, manifest, entryDir: join(TRASH, name) }
 	}
 	return undefined
 }
 
+/**
+ * Build one trash entry BY HAND.
+ *
+ * The delete no longer produces trash — that is the whole point of permanent
+ * deletion — so the tests for the retained trash endpoints (`restore`,
+ * `purgeTrash`, `emptyTrash`, `cleanTrash`) cannot get their subject from a
+ * delete any more. They seed it the way an entry from the old move-to-trash
+ * build looks on disk: a `session/` directory, a `projection.json`, and a
+ * `meta.json` recording the original absolute paths. This also pins the real
+ * contract of those endpoints: they operate on whatever the directory holds,
+ * not on something only a delete could have made.
+ *
+ * @param sessionId - the session the entry stands for.
+ * @param options - `trashedAt` for retention tests; `cache` to seed a projection.
+ * @returns the same shape `entryFor` returns, for the assertions.
+ */
+async function seedTrashEntry(sessionId, options = {}) {
+	const now = Number.isFinite(options.trashedAt) ? options.trashedAt : Date.now()
+	const entryId = `${String(now).padStart(14, '0')}-000-${sessionId}`
+	const entryDir = join(TRASH, entryId)
+	const originalDir = join(HOME, 'sessions', PROJECT_DIR, sessionId)
+	const originalCachePath = join(HOME, 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
+	await mkdir(join(entryDir, 'session'), { recursive: true })
+	await writeFile(join(entryDir, 'session', 'session.v4.jsonl.zstd'), `log-${sessionId}`)
+	if (options.cache !== false) await writeFile(join(entryDir, 'projection.json'), '{"version":7}')
+	const manifest = {
+		version: 1, sessionId, title: '', trashedAt: now,
+		originalDir, originalDirs: [originalDir], originalCachePath,
+		hadCache: options.cache !== false, cwd: CWD,
+	}
+	await writeFile(join(entryDir, 'meta.json'), JSON.stringify(manifest, null, '\t'), 'utf8')
+	return { entryId, manifest, entryDir }
+}
+
 check('REGRESSION: the parent delete cascades into the subagent child',
 	!existsSync(join(HOME, 'sessions', PROJECT_DIR, S3)), 'child log still on disk')
-const childEntry = await entryFor(S3)
-check('REGRESSION: the child is recoverable in the trash, not destroyed',
-	childEntry !== undefined, JSON.stringify(await trashIds()))
-check('the child manifest names the parent it was reached through',
-	childEntry?.manifest.parentSession === S1, String(childEntry?.manifest.parentSession))
-check('the child came along with its own projection cache',
-	existsSync(join(childEntry?.entryDir ?? '', 'projection.json')), childEntry?.entryId)
-check('the parent entry kept the original path, so restore is path-exact',
-	(await entryFor(S1))?.manifest.originalDir === join(HOME, 'sessions', PROJECT_DIR, S1),
-	String((await entryFor(S1))?.manifest.originalDir))
+check('REGRESSION: the cascade destroyed the child, not parked it',
+	!existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`)))
+check('REGRESSION: a delete writes NOTHING to the trash',
+	(await trashIds()).length === 0, JSON.stringify(await trashIds()))
+check('the response reports the cascade as removed, not trashed',
+	Array.isArray(ok1.cascaded) && ok1.cascaded.some((c) => c.sessionId === S3 && c.removed === true),
+	JSON.stringify(ok1.cascaded))
+check('the cascade result carries no trash entry id',
+	(ok1.cascaded ?? []).every((c) => c.entryId === undefined) && ok1.entryId === undefined && ok1.trashed === undefined,
+	JSON.stringify(ok1))
 
 // 5. A sibling session survives untouched.
 check('left the sibling session alone', existsSync(join(HOME, 'sessions', PROJECT_DIR, S2, 'session.v4.jsonl.zstd')))
@@ -365,7 +423,10 @@ check('an unknown action is refused', res.status === 400, `status ${res.status}`
 res = await api({})
 check('a missing action is refused', res.status === 400, `status ${res.status}`)
 
-// 11b. The list the page renders.
+// 11b. The list the page renders. The trash endpoints are retained even though
+//      a delete no longer feeds them, so the trash part of the list is tested
+//      against an entry this test seeds itself.
+const listedChildEntry = await seedTrashEntry(S3)
 res = await api({ action: 'list' })
 const listed = await res.json()
 check('the list action succeeds', res.status === 200 && listed.ok === true, JSON.stringify(listed).slice(0, 120))
@@ -373,7 +434,7 @@ const rowsById = Object.fromEntries((listed.sessions ?? []).map((row) => [row.se
 check('the list carries the byte size persistence already knows',
 	rowsById[S4]?.sizeBytes === 7, JSON.stringify(rowsById[S4]))
 check('the list marks a live session', rowsById[S4]?.live === true, JSON.stringify(rowsById[S4]))
-check('the list stops reporting a session once it is in the trash',
+check('the list stops reporting a session once it is deleted',
 	rowsById[S1] === undefined && rowsById[S3] === undefined,
 	JSON.stringify(Object.keys(rowsById)))
 check('the list carries no session that is not stored',
@@ -426,11 +487,11 @@ const cleared = await res.json()
 check('clearing every field removes the annotation', cleared.annotation?.tags?.length === 0 &&
 	JSON.parse(await readFile(stateFile, 'utf8')).annotations?.[S2] === undefined, JSON.stringify(cleared))
 
-// 11e. Restore. This is the whole reason the delete stopped being permanent.
-// `childEntry` is absent when the cascade did not run, so this must degrade to a
-// failing assertion rather than a TypeError — a crash hides the score, and the
-// score is what red-verification compares.
-res = await api({ action: 'restore', entryId: childEntry?.entryId })
+// 11e. Restore. A delete no longer produces a trash entry, so this drives the
+// retained endpoint against an entry seeded above — which is also the honest
+// shape of what the endpoint actually promises: it restores whatever a
+// `meta.json` records, not something only a delete could have made.
+res = await api({ action: 'restore', entryId: listedChildEntry?.entryId })
 const restored = await res.json()
 check('restore puts the session back at its original path',
 	res.status === 200 && restored.restoredDir === join(HOME, 'sessions', PROJECT_DIR, S3),
@@ -440,17 +501,16 @@ check('restore brings the log bytes back',
 check('restore brings the projection cache back',
 	existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`)))
 check('restore consumes the trash entry instead of copying it',
-	childEntry !== undefined && !existsSync(childEntry.entryDir), String(childEntry?.entryId))
+	listedChildEntry !== undefined && !existsSync(listedChildEntry.entryDir), String(listedChildEntry?.entryId))
 
 // Restoring onto an occupied path would merge two sessions' logs: refuse.
-// The parent's own original directory is recreated, so its entry cannot go back.
-const parentEntry = await entryFor(S1)
-await mkdir(parentEntry?.manifest?.originalDir ?? join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
-res = await api({ action: 'restore', entryId: parentEntry?.entryId })
+const parentEntry = await seedTrashEntry(S1)
+await mkdir(parentEntry.manifest.originalDir, { recursive: true })
+res = await api({ action: 'restore', entryId: parentEntry.entryId })
 check('restore refuses when the original path is occupied', res.status === 409,
 	`status ${res.status}`)
 check('the occupied-path refusal left the trash entry intact',
-	parentEntry !== undefined && existsSync(parentEntry.entryDir), String(parentEntry?.entryId))
+	existsSync(parentEntry.entryDir), String(parentEntry?.entryId))
 
 // A crafted entry id must not name a directory outside the trash root.
 res = await api({ action: 'purgeTrash', entryId: '../../evil' })
@@ -506,8 +566,13 @@ check('the rows after the refused one were still processed',
 	batch.results?.some((r) => r.sessionId === B3 && r.ok === true), JSON.stringify(batch.results))
 check('the batch totals match the rows', batch.total === batch.results.length &&
 	batch.succeeded + batch.failed === batch.total, JSON.stringify({ t: batch.total, s: batch.succeeded, f: batch.failed }))
-check('every valid session in the batch reached the trash',
-	(await entryFor(B1)) !== undefined && (await entryFor(B2)) !== undefined && (await entryFor(B3)) !== undefined,
+check('REGRESSION: every valid session in the batch was destroyed, not parked',
+	!existsSync(join(HOME, 'sessions', PROJECT_DIR, B1))
+	&& !existsSync(join(HOME, 'sessions', PROJECT_DIR, B2))
+	&& !existsSync(join(HOME, 'sessions', PROJECT_DIR, B3)),
+	JSON.stringify([B1, B2, B3].filter((id) => existsSync(join(HOME, 'sessions', PROJECT_DIR, id)))))
+check('REGRESSION: a batch delete still writes nothing to the trash',
+	(await entryFor(B1)) === undefined && (await entryFor(B2)) === undefined && (await entryFor(B3)) === undefined,
 	JSON.stringify(await trashIds()))
 check('a malformed id in the batch is dropped, not fatal',
 	batch.results.every((r) => r.sessionId !== '../../evil'))
@@ -515,6 +580,14 @@ res = await api({ action: 'deleteMany', sessionIds: [] })
 check('an empty batch is refused rather than silently doing nothing', res.status === 400, `status ${res.status}`)
 
 // 11h. Retention settings, and the sweep they drive.
+//
+// A delete no longer fills the trash, so the sweep needs entries this test owns.
+// One past the window and one inside it: an over-eager sweep that ignores the
+// window would destroy the fresh one, which is the only thing that distinguishes
+// a retention policy from `emptyTrash`.
+const DAY = 24 * 60 * 60 * 1000
+const oldEntry = await seedTrashEntry('session-dddddddd-dddd-dddd-dddd-dddddddddddd', { trashedAt: Date.now() - 60 * DAY })
+const freshEntry = await seedTrashEntry(S4, { trashedAt: Date.now() })
 res = await api({ action: 'settings', autoCleanDays: 30 })
 const saved = await res.json()
 check('the retention setting is stored', res.status === 200 && saved.settings?.autoCleanDays === 30, JSON.stringify(saved))
@@ -522,16 +595,59 @@ res = await api({ action: 'settings', autoCleanDays: -1 })
 check('a negative retention window is refused', res.status === 400, `status ${res.status}`)
 res = await api({ action: 'cleanTrash' })
 const cleaned = await res.json()
-check('cleanTrash spares entries inside the window',
-	res.status === 200 && Array.isArray(cleaned.purged) && cleaned.purged.length === 0,
+check('cleanTrash purges the entry past the window',
+	res.status === 200 && JSON.stringify(cleaned.purged) === JSON.stringify([oldEntry.entryId]),
 	JSON.stringify(cleaned))
+check('cleanTrash spares an entry inside the window',
+	existsSync(freshEntry.entryDir), String(freshEntry.entryId))
+check('the swept entry is gone from disk', !existsSync(oldEntry.entryDir))
 
 res = await api({ action: 'emptyTrash' })
 const emptied = await res.json()
 check('emptyTrash reports what it removed',
-	res.status === 200 && Array.isArray(emptied.purged), JSON.stringify(emptied))
+	res.status === 200 && JSON.stringify(emptied.purged) === JSON.stringify([freshEntry.entryId]),
+	JSON.stringify(emptied))
 check('emptyTrash leaves no entry directories behind',
 	(await trashIds()).length === 0, JSON.stringify(await trashIds()))
+
+// 12. THE RESURRECTION RACE, against a flush that really is late.
+//
+// The projection-cache service answers `session/disposed` by writing the cache
+// file, and that write is ASYNCHRONOUS: measured on the real machine it landed
+// 84 ms after the eviction. So the delete's `rm` runs, then the file reappears,
+// and a delete that stops at the `rm` strands one orphan cache per live session
+// forever. Here the fake store reproduces exactly that: it rewrites the cache on
+// a later tick. A delete with the post-delete re-check ends with the file gone;
+// without it, or with a window so short it does not wait, this assertion fails.
+const RACE = 'session-eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee'
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, RACE), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, RACE, 'session.v4.jsonl.zstd'), 'log-race')
+const RACE_CACHE = join(HOME, 'storages', 'session_projcache', 'sessions', `${RACE}.json`)
+await writeFile(RACE_CACHE, '{"version":7}')
+liveEntries.set(RACE, { id: RACE, session: { id: RACE }, announced: true })
+flushOnDispose = RACE
+res = await post({ sessionId: RACE })
+const raced = await res.json()
+check('REGRESSION: a cache the Host rewrites after the delete is removed again',
+	!existsSync(RACE_CACHE), `cache survived: ${existsSync(RACE_CACHE)}`)
+check('the log directory is not resurrected either',
+	!existsSync(join(HOME, 'sessions', PROJECT_DIR, RACE)))
+check('the delete reports honestly that a file came back and was re-taken',
+	raced.revivedCache === true && raced.revived === true, JSON.stringify(raced))
+check('the late flush really did land after the first removal', lateFlushAfterRm === true,
+	JSON.stringify({ lateFlushAfterRm }))
+flushOnDispose = null
+
+// A session the Host does NOT rewrite must not be reported as resurrected, or
+// the flag would be noise rather than evidence.
+const QUIET = 'session-ffffffff-ffff-ffff-ffff-ffffffffffff'
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, QUIET), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, QUIET, 'session.v4.jsonl.zstd'), 'log-quiet')
+liveEntries.set(QUIET, { id: QUIET, session: { id: QUIET }, announced: true })
+res = await post({ sessionId: QUIET })
+const quiet = await res.json()
+check('a delete with nothing resurrected reports revived=false',
+	quiet.ok === true && quiet.revived === false && quiet.removedDirs === 1, JSON.stringify(quiet))
 
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)

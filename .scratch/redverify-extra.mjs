@@ -82,4 +82,7 @@ for (const r of rows) {
 	})
 }
 writeFileSync('.scratch/redverify-extra.json', JSON.stringify(rows, null, 1))
+const missed = rows.filter((r) => r.caught === false || r.injected === null)
+console.log(`\ncaught=${rows.filter((r) => r.caught === true).length}  missed=${missed.length}`)
+for (const r of missed) console.log('  MISSED: ' + r.what)
 }

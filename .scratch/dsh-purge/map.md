@@ -2,11 +2,13 @@
 
 ## Destination
 
-一个已安装、并在此 GUI（http://127.0.0.1:19387）中提供 UI 的插件 `dsh-purge`：在会话行「...」菜单最下方新增「移到回收站」（单击即把该会话的日志目录与投影缓存**移动**进回收站，可恢复，并级联清理它的子代理子会话）。
+一个已安装、并在此 GUI（http://127.0.0.1:19387）中提供 UI 的插件 `dsh-purge`：在会话行「...」菜单最下方新增「删除会话」（单击弹出确认，确认后**就地销毁**该会话的日志目录与投影缓存，并级联销毁它的子代理子会话，**不可恢复**）。
 
-> **历史注记（勿据此理解当前行为）**：本目标最初写的是「永久删除 + 中文确认弹窗 + 点确认即永久删除」。那版实现了（`dfac224` 之前），随后用户报告「点击删除会归档，点击删除归档也没用」，根因是客户端用 `archiveSession` 收尾而归档是**搬家不是删除**；修复（`dfac224`）后语义整体改为**移入回收站**。`map.md` 下方 `Decisions so far` 里 2026-10 之前的工单描述的是那一版，保留作决策史，**不代表现在的行为**。
+> **历史注记（勿据此理解当前行为）**：本目标最初写的就是「永久删除 + 中文确认弹窗」（`dfac224` 之前）。随后用户报告「点击删除会归档，点击删除归档也没用」，根因是客户端用 `archiveSession` 收尾而归档是**搬家不是删除**；修复（`dfac224`）之后，语义在 `b8c865f` 被整体改成**移入回收站**。`map.md` 下方 `Decisions so far` 里描述的都是那一串形态，保留作决策史，**不代表现在的行为**。现在语义已回到永久删除（见「第三次形态决策」）。
 
-> **第二次回退（本次）**：目标一度包含第二项「批量管理…」（order 450）弹窗——多选批量移入，以及回收站的恢复 / 彻底删除 / 清空。用户 (m00124) 逐字要求「回退到没做会话管理界面的时候」，落点定为 `b8c865f`（设置页出现之前）：`client.js` 1508 → 869 行，只剩一行菜单项 + 确认弹窗。**宿主侧端点与 `state.json` 保留未删**（`deleteMany`/`annotate`/`settings`/`cleanTrash`/`restore`/`purgeTrash`/`emptyTrash`），代价是它们现在没有任何界面调用方。**因此回收站目前没有界面入口**——能进不能出，只能手动按 `meta.json` 搬回。
+> **第二次回退**（`2b83ef8`）：目标一度包含第二项「批量管理…」（order 450）弹窗——多选批量移入，以及回收站的恢复 / 彻底删除 / 清空。用户 (m00124) 逐字要求「回退到没做会话管理界面的时候」，落点定为 `b8c865f`（设置页出现之前）：`client.js` 1508 → 869 行，只剩一行菜单项 + 确认弹窗。**宿主侧端点与 `state.json` 保留未删**（`deleteMany`/`annotate`/`settings`/`cleanTrash`/`restore`/`purgeTrash`/`emptyTrash`），代价是它们现在没有任何界面调用方。
+
+> **第三次形态决策（当前）**：语义从「移入回收站」回到**永久删除**。用户在三个候选里逐字选了「（我选A）」，A = 让行菜单变成真的永久删除。理由是**否决永久删除的前提被回退自己取消了**：`b8c865f` 当年靠两条理由否决它——① 用户硬需求里有「撤销」；② **没有界面的回收站严格劣于永久删除**（文件只进不出）。第二次回退删掉了回收站的界面入口，第 ② 条因此**成了现状**：说销毁不销毁、占着盘、还没有恢复入口，而 `client.js` 的文案一直写着「彻底清除、无法恢复」。宿主端点全部保留不删（用户抱怨的一直是界面不是 API）。
 
 ## Notes
 
@@ -40,6 +42,10 @@
 - [决定：回退到 `b8c865f`，只留一行菜单项]（用户 m00124 逐字：「回退到没做会话管理界面的时候」）：`git checkout b8c865f -- client.js test/client-selftest.mjs test/settle-check.mjs`，`client.js` 1508 → 869 行。**`index.js` 不跟着回退**——那会丢掉 `ea288b2` 的路径穿越栅栏（`trashEntryFor` 的前缀包含复检，`isSessionId` 单独不够因为 `'..'`/`'.'` 能通过并塌回 `<DSH_HOME>`，`purgeTrash` 会递归删掉整个 harness home）。同理不回退 `9e789ad` 提交的验证工具链（`.scratch/run-all.mjs`、`check-anchors.mjs`、`redverify-*.mjs`、`.gitignore`）。回退后必须重锚：23 条 client.js 变异里 17 条随被删代码一起死亡，`check-anchors` 从 `20/39` 变成 `22/22`（只留 4 条 client.js 变异 + 18 条宿主/收尾类）。
   - **教训（比这次回退本身更值钱）**：`check-anchors` 在**回退前的 HEAD 上就已经是 `33/39`**——6 条锚点早就腐烂，而 README 却声称 `39/39`。锚点表与真实代码的关系是**约定**不是编译期约束，它每次都得跟着代码一起动。
   - **本机第三个腐烂来源**：`core.autocrlf=true`（无 `.gitattributes`），所以 `git checkout <rev> -- <file>` 会把 LF 写成 CRLF，让所有多行锚点**整批假死**。`.scratch/fix-eol.mjs` 就是为此写的（`node .scratch/fix-eol.mjs <file...>` 把 CRLF 归一回 LF）。看到「全表同时失效」时，先归一化行尾再判断锚点是否真死了。
+- [决定：删除语义回到永久删除]（用户 (m00800) 在三个候选里逐字选「（我选A）」）：`purgeSession` 的落点从 `trashSession`（搬运）改为 `destroySession`（`removeIfPresent` 就地销毁），保住三样东西——**先驱逐后删文件的顺序**、**幂等分支**、**驱逐前收集 descendants 的级联**（这三样是 `b8c865f`/`ea288b2` 之后加的，`4c844a7` 那版纯删除没有，不能照抄）。`cascaded` 项的字段从 `trashed` 改成 `removed`；返回值去掉 `trashed`/`entryId`，客户端与测试形状不变。回收站 7 个宿主端点**保留不删**。`trashEntryDir` 随删除路径失去调用方而删掉，`movePath` 只被 restore 使用仍在。**新变异「回退成先移进回收站」**钉住文案与行为的一致性。
+  - **配套治标**：删除后等 `reapWindowMs()`（默认 300 ms，`$DSH_PURGE_REAP_MS` 可覆盖）复查并再删一次被宿主异步 dispose flush 复活的缓存/目录，结果如实回应在 `revived`/`revivedDirs`/`revivedCache`。只有真驱逐过才付这个等待。这是治标不是治本（窗口仍是竞态），`host-selftest` 用一个真会迟到的假 flush（40 ms 写回、窗口 120 ms）钉住。
+  - **过程中挖出的两个测试缺陷**（比改动本身值钱）：① `path-resolution-check` 原来比**数量**（`dirs == cacheFiles`），而机器上一个孤儿缓存与一个幻影目录**恰好抵消**，让确实有缺陷的状态报绿——改成集合比较 `CACHE WITHOUT DIR`，断言立刻点名肇事者；② red-verify 的变异把 e2e 合成会话改名成 `.bak` 后，e2e 只按精确路径清理的护栏**扫不到它**，把垃圾泄漏进用户真实 home（已手工清掉）——根治是 `test/guard.mjs` 新增 `sweepSyntheticResidue`（按合成标记清扫，同步实现，`process.on('exit')` 注册在造文件**之前**），`guard-check` 因此从 9 项扩到 21 项，含「真实形状的目录绝不能被删」的 REGRESSION 断言。
+  - **变红覆盖一度丢失又找回**：删除不再往回收站放条目后，「保留期清理忽略时间窗口」失去覆盖（`cleanTrash` 无从可扫）。修法是测试用 `seedTrashEntry()` **手工造条目**（照 `meta.json` 的形状），而不是放弃断言。`check-anchors` 26/26、`redverify-all` caught=22、`extra` caught=4。
 
 ## Notes（追加）
 
@@ -56,11 +62,12 @@
 - 是否需要键盘快捷键（现有菜单行有 Ctrl+Alt+G / Ctrl+Alt+F）。
 - ~~是否需要设置页~~ **已定案（否决）**：做过一版 `settings.section`「会话管理」页（批量清理、搜索、标签/备注/优先级、占用大小、保留期），用户看了实际截图后逐字要求「会话管理删掉吧，感觉没用，而且你做的也不好看」「全删掉，批量删除挪到会话的...里面，改为批量管理」。页已整体删除，功能入口改为会话行菜单里的「批量管理」弹窗（含恢复/彻底删除）。宿主侧的 `annotate`/`settings`/`cleanTrash` 端点与 `state.json` **保留未删**（用户抱怨的是页面不是 API），因此目前**没有界面调用方**。
 - ~~是否需要「批量清理」入口~~ **已定案后又被回退**：会话行菜单「批量管理…」（order 450）→ 多选 → 串行 `deleteMany`，随 m00124 的回退一起删掉，同属那次「会话管理界面」。
-- **回收站目前没有界面入口**是回退的已知代价：宿主 `restore`/`purgeTrash`/`emptyTrash` 端点都还在，但 `client.js` 里没有任何调用方，所以移进回收站的会话在界面上**出不来**。要么接受手动搬文件，要么给这些端点找一个新的入口（这是回退后最大的未决问题）。
+- **回收站目前没有界面入口，也不再被删除写入**：宿主 `restore`/`purgeTrash`/`emptyTrash` 端点都还在，但 `client.js` 里没有任何调用方，且永久删除之后没有任何代码往回收站放新条目。磁盘上的存量条目（真人数据，见下条）就是回收站现在的全部内容。要么接受手动搬文件，要么给这些端点找一个新的入口（仍是未决问题）。
 - 客户端 localStorage 里 `dsh.conversation.<id>` 等会话级键的清理（无害死字符串）。
-- **已知未修：投影缓存会在移入回收站之后被宿主重新写回（孤儿缓存）**。实测证据：`session-60c9e168-566b-4662-960b-a72af98cd6d2` 的会话目录已被移进回收站（`meta.json.trashedAt = 1791860999644`，即 2026-10-13T03:09:59.644Z），但 `storages\session_projcache\sessions\session-60c9e168-....json`（2726258 B）的 mtime 是 03:09:59.728Z——**搬运之后 84ms 被重新写出**。机制在宿主源码里：`dsh-session-projection-cache/lib/index.js:316-320` 监听 `session/disposed` 后调 `flushSoft(session, "detach")`，而 `flushSoft`(:331) → `write`(:266) → `put`(:270) 是异步的；我们的 `evictFromLiveStore` 在**搬运之前**驱逐（顺序是对的，见 index.js:394-399 注释），驱逐触发的 disposed 监听器于是来得及在缓存被搬走之后把它又写回原路径。后果：每删一个**活着的**会话就在磁盘上留一份孤儿缓存（本例 2.7 MB），也是 `test/path-resolution-check.mjs` 断言「每个缓存都有对应目录」失败的**唯一**原因（`21 dirs vs 22 cache files`，`CACHE WITHOUT DIR: ['session-60c9e168-...']`）。
-  - **对恢复无害（已用假 home 探针实证）**：`restoreTrashEntry` 移回 `projection.json` 时目标是已存在的复活文件，而 `movePath` 用的 `rename` 在本机会**覆盖**目标（探针 `.scratch/probe-orphan-cache-restore.mjs` 第一部分直接证明 `rename over an existing destination: YES`），所以恢复 `200`、`cacheRestored: true`、缓存内容变成回收站里那份（较旧的检查点）。较旧的检查点按该服务自己的契约是安全的（「The view is as stale as the last durable checkpoint but never wrong」，冷读会重折并回写）——**代价是浪费字节，不是丢数据**。
-  - 两条候选修法，都还没做：① 插件在搬运之后复查并删除复活的缓存（治标，仍是竞态）；② 让宿主不要在 `session/disposed` 之后写缓存（治本，但不属于本插件）。**未决：改测试还是改插件。**注意 `path-resolution-check` 断的是「全盘缓存都有目录」这个**全局**不变量，而活体删除这个竞态会**合法地**破坏它——所以这个红不是回退造成的，会话开始时它还是 10/10。
+- **投影缓存会在删除之后被宿主重新写回（孤儿缓存）——已治标，未治本**。实测证据：`session-60c9e168-566b-4662-960b-a72af98cd6d2` 的会话目录已被移进回收站（`meta.json.trashedAt = 1791860999644`），但它的缓存文件 mtime 在搬运之后 84ms。机制在宿主源码里：`dsh-session-projection-cache/lib/index.js:316-320` 监听 `session/disposed` 后调 `flushSoft(session, "detach")`，而 `flushSoft`(:331) → `write`(:266) → `put`(:270) 是异步的。
+  - **治标已做（本次）**：① 已实现——`destroySession` 在删除之后等 `reapWindowMs()` 复查并把复活的目录/缓存再删一次（`revived*` 字段如实回报）。`host-selftest` 用真会迟到的假 flush 钉住，`host-catalog-union-check` 钉住「复查必须延迟、每活删恰好一次窗口」。
+  - **治本没做也不属于本插件**：② 让宿主不要在 `session/disposed` 之后写缓存。若宿主的 flush 晚于 300 ms 窗口，孤儿仍会回来。
+  - **历史残留仍在**：`session-60c9e168` 那份 2.7 MB 孤儿缓存躺在原路径上，它让 `path-resolution-check` 的 `CACHE WITHOUT DIR` 断言保持红。注意**清空回收站治不了它**（文件在 `storages\session_projcache\sessions\`，不在回收站目录下），必须单独删那个文件。用户已同意清空回收站存量条目；孤儿缓存文件按同一授权一并清掉，清完这条红就消失。
 
 ## Out of scope
 

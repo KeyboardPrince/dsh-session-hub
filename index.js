@@ -51,6 +51,23 @@ const TRASH_DIR_NAME = '.dsh-purge-trash'
 const STATE_DIR_NAME = '.dsh-purge'
 
 /**
+ * Grace period for the post-delete re-check of a deleted session's projection
+ * cache.
+ *
+ * The projection-cache service flushes on `session/disposed` asynchronously;
+ * measured on the real machine, that flush rewrote a deleted session's cache
+ * file 84 ms after the eviction. 300 ms covers the window with margin. The
+ * environment override lets test suites that simulate the revival pick a
+ * tighter window than production pays per live delete.
+ *
+ * @returns the milliseconds to wait before the re-check.
+ */
+function reapWindowMs() {
+	const raw = Number(process.env.DSH_PURGE_REAP_MS)
+	return Number.isFinite(raw) && raw >= 0 && raw <= 5000 ? raw : 300
+}
+
+/**
  * Resolve the harness home.
  *
  * Mirrors the harness's own precedence (explicit override, then `$DSH_HOME`,
@@ -126,24 +143,6 @@ function stateDir() {
 }
 
 /**
- * One trash entry's directory, named so entries sort newest-first by name and
- * two trashes of the same id can never collide.
- *
- * `Date.now()` alone is not unique enough: a batch delete trashes several
- * sessions inside the same millisecond, and a collision there would silently
- * merge two sessions into one entry. The id is appended because it is already
- * unique per session, and the sequence disambiguates a re-trash of the same id.
- *
- * @param sessionId - the session being trashed.
- * @param now - the timestamp to stamp.
- * @param seq - a per-call sequence number.
- * @returns the absolute entry directory.
- */
-function trashEntryDir(sessionId, now, seq) {
-	return join(trashRoot(), `${String(now).padStart(14, '0')}-${String(seq).padStart(3, '0')}-${encodeSegment(sessionId)}`)
-}
-
-/**
  * Locate one session's directory by scanning the project directories under the
  * session root.
  *
@@ -192,6 +191,17 @@ async function exists(path) {
 	} catch {
 		return false
 	}
+}
+
+/**
+ * Wait for a moment.
+ *
+ * @param ms - milliseconds to wait; a non-positive wait returns immediately.
+ * @returns resolves after the delay.
+ */
+function sleep(ms) {
+	if (!Number.isFinite(ms) || ms <= 0) return Promise.resolve()
+	return new Promise((done) => setTimeout(done, ms))
 }
 
 /**
@@ -367,39 +377,33 @@ function annotationFor(state, sessionId) {
 }
 
 /**
- * Move one session's durable bytes into the trash instead of destroying them.
+ * Destroy one session's durable bytes.
  *
- * The original directory and cache file are VACATED, which is what removes the
- * row: the persistence backend finds sessions by walking
+ * The original directory and cache file are REMOVED, which is what takes the
+ * row out: the persistence backend finds sessions by walking
  * `<sessions>/<project>/<session>/`, so a session whose directory is gone from
- * that tree is simply not listed, and moving it back makes it listed again.
- * Parking the bytes under the trash root (a sibling of `sessions/`) is what
- * keeps them out of that walk.
+ * that tree is simply not listed. Unlike a move to the trash, nothing is kept,
+ * so this is irreversible — which is exactly what the row menu promises.
  *
  * @param ctx - the plugin context.
- * @param sessionId - the session to trash.
- * @param options - `title` for the manifest, and the trash timestamp.
- * @returns what was moved, for the response and the tests.
+ * @param sessionId - the session to destroy.
+ * @returns what was removed, for the response and the tests.
  */
-async function trashSession(ctx, sessionId, options) {
-	const opts = options ?? {}
-	const now = Number.isFinite(opts.now) ? opts.now : Date.now()
-	const seq = Number.isFinite(opts.seq) ? opts.seq : 0
+async function destroySession(ctx, sessionId) {
 	const dirs = await findSessionDirs(sessionId)
 	const cachePath = projectionCachePath(sessionId)
 	const cacheExisted = await exists(cachePath)
-	const header = await sessionHeader(ctx, sessionId)
 	const wasLive = isLive(ctx, sessionId)
 
-	// EVICT FIRST, then move. This is the step that actually removes the row,
+	// EVICT FIRST, then delete. This is the step that actually removes the row,
 	// and it must run before the files go: `detachEntered` emits
 	// `session/disposed`, whose listeners can flush the session, and a flush
-	// after the move would recreate the log directory at the ORIGINAL path,
-	// leaving a live-looking row for a session that is now in the trash.
+	// after the delete would recreate the log directory at the ORIGINAL path,
+	// leaving a live-looking row for a session whose bytes are gone.
 	const eviction = await evictFromLiveStore(ctx, sessionId)
 
 	if (dirs.length === 0 && cacheExisted === false) {
-		// Nothing left to move: an earlier delete succeeded while the client
+		// Nothing left to remove: an earlier delete succeeded while the client
 		// failed to drop the row, and the user clicked the stale row again.
 		// Refusing would be technically truthful and practically useless, so
 		// treat the second click as an idempotent delete.
@@ -412,54 +416,38 @@ async function trashSession(ctx, sessionId, options) {
 		}
 	}
 
-	const entryDir = trashEntryDir(sessionId, now, seq)
-	await mkdir(entryDir, { recursive: true })
+	let removedDirs = 0
+	for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++
+	const removedCache = await removeIfPresent(cachePath)
 
-	let movedDirs = 0
-	for (const dir of dirs) {
-		// The session directory is moved INSIDE the entry, so one entry is one
-		// self-contained bundle and a permanent delete is a single `rm`.
-		if (await movePath(dir, join(entryDir, 'session'))) movedDirs++
-	}
-	const movedCache = await movePath(cachePath, join(entryDir, 'projection.json'))
-
-	let sizeBytes
-	try {
-		sizeBytes = (await stat(join(entryDir, 'session', 'session.v4.jsonl.zstd'), { bigint: true })).size
-		sizeBytes = Number(sizeBytes)
-	} catch {
-		sizeBytes = undefined
-	}
-
-	const manifest = {
-		version: 1,
-		sessionId,
-		title: typeof opts.title === 'string' ? opts.title : '',
-		trashedAt: now,
-		originalDir: dirs[0],
-		originalDirs: dirs,
-		originalCachePath: cachePath,
-		hadCache: cacheExisted,
-		sizeBytes,
-		origin: header?.origin,
-		parentSession: header?.parentSession,
-		cwd: header?.cwd,
-	}
-	try {
-		await writeFile(join(entryDir, 'meta.json'), JSON.stringify(manifest, null, '\t'), 'utf8')
-	} catch {
-		// A missing manifest costs the display metadata, not the bytes: the
-		// entry still lists and still restores by its recorded directory.
+	// The eviction above fires `session/disposed`, and the projection-cache
+	// service answers it with an ASYNCHRONOUS flush: measured on the real
+	// machine it rewrote a deleted session's cache file 84 ms after the
+	// eviction. A delete that stops at the `rm` above therefore strands one
+	// orphan cache per live session, forever, at the original path. The
+	// ordering is already as good as it can be (flush first, files after), so
+	// the only thing left is to re-check and take back whatever came back.
+	// This is a mitigation, not a fix — the window is still a race; the fix
+	// belongs in the service that writes after dispose.
+	//
+	// Only a session we actually evicted can revive its files, so the grace
+	// period is paid only on that path rather than on every delete.
+	let revivedDirs = 0
+	let revivedCache = false
+	if (eviction.evicted === true) {
+		await sleep(reapWindowMs())
+		for (const dir of dirs) if (await removeIfPresent(dir)) revivedDirs++
+		if (await removeIfPresent(cachePath)) revivedCache = true
 	}
 
 	const released = await releaseRegistryReferences(ctx, sessionId)
 	const announced = announceRemoval(ctx, sessionId)
 
 	return {
-		sessionId, removedDirs: movedDirs, removedCache: movedCache,
+		sessionId, removedDirs, removedCache,
 		evicted: eviction.evicted, eviction: eviction.reason, flushed: eviction.flushed === true,
 		released, announced, wasLive, alreadyGone: false,
-		trashed: true, entryId: entryDir.slice(trashRoot().length + 1),
+		revived: revivedDirs > 0 || revivedCache, revivedDirs, revivedCache,
 	}
 }
 
@@ -836,11 +824,11 @@ async function refuseSubagent(ctx, sessionId) {
  * It is necessary but not sufficient on its own: the Host re-adds the row on
  * the next pull whenever the session is still LIVE in the `SessionStore`,
  * because the catalog is `persisted ∪ live` and the live contribution wins by
- * id. That is why `trashSession` evicts before it moves anything, and why this
- * relay is the second half of a pair rather than the fix by itself.
+ * id. That is why `destroySession` evicts before it removes anything, and why
+ * this relay is the second half of a pair rather than the fix by itself.
  *
  * @param ctx - the plugin context.
- * @param sessionId - the trashed session.
+ * @param sessionId - the deleted session.
  * @returns whether the relay was emitted.
  */
 function announceRemoval(ctx, sessionId) {
@@ -918,7 +906,7 @@ async function findSubagentDescendants(ctx, sessionId) {
 }
 
 /**
- * Move one session into the trash, along with every subagent session under it.
+ * Destroy one session's durable bytes, along with every subagent session under it.
  *
  * The cascade is the fix for the real gap: deleting a parent used to leave each
  * child's log directory and projection cache on disk forever, and those orphans
@@ -926,17 +914,15 @@ async function findSubagentDescendants(ctx, sessionId) {
  * this plugin refuses to delete one directly. The only moment a child can be
  * reclaimed is while its parent is being removed, so it happens here.
  *
- * A child that fails to trash does not fail the parent's delete: the user asked
+ * A child that fails to delete does not fail the parent's delete: the user asked
  * to remove one session, and reporting failure because an already-broken child
- * could not be moved would be worse than reporting the partial result.
+ * could not be removed would be worse than reporting the partial result.
  *
  * @param ctx - the plugin context.
- * @param sessionId - the session to trash.
- * @param options - `title` for the manifest.
+ * @param sessionId - the session to destroy.
  * @returns the parent's result plus what happened to each child.
  */
-async function purgeSession(ctx, sessionId, options) {
-	const opts = options ?? {}
+async function purgeSession(ctx, sessionId) {
 	const activity = await sessionActivity(ctx, sessionId)
 	if (activity.length > 0) {
 		const error = new Error('这个会话仍在运行，无法删除。请先停止它。')
@@ -956,17 +942,17 @@ async function purgeSession(ctx, sessionId, options) {
 	// store, and a partial list there would strand children on disk.
 	const children = await findSubagentDescendants(ctx, sessionId)
 
-	const result = await trashSession(ctx, sessionId, opts)
+	const result = await destroySession(ctx, sessionId)
 
 	const cascaded = []
 	for (const child of children) {
 		try {
-			const childResult = await trashSession(ctx, child, { now: opts.now, seq: cascaded.length + 1 })
-			cascaded.push({ sessionId: child, trashed: true, removedDirs: childResult.removedDirs })
+			const childResult = await destroySession(ctx, child)
+			cascaded.push({ sessionId: child, removed: true, removedDirs: childResult.removedDirs })
 		} catch (error) {
 			// A running child, or one whose files are already gone: record it and
 			// keep going. The parent's delete is not conditional on it.
-			cascaded.push({ sessionId: child, trashed: false, reason: String(error?.message ?? error) })
+			cascaded.push({ sessionId: child, removed: false, reason: String(error?.message ?? error) })
 		}
 	}
 
@@ -1128,7 +1114,7 @@ async function runAction(ctx, action, body) {
 		}
 		case 'delete': {
 			if (!isSessionId(body?.sessionId)) throw badRequest('请求缺少合法的 sessionId。')
-			return purgeSession(ctx, body.sessionId, { title: typeof body?.title === 'string' ? body.title : undefined })
+			return purgeSession(ctx, body.sessionId)
 		}
 		case 'deleteMany': {
 			const ids = Array.isArray(body?.sessionIds) ? body.sessionIds.filter(isSessionId) : []

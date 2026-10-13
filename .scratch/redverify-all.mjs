@@ -14,7 +14,7 @@ const NODE = process.execPath
 const BACKUP = '.scratch/redverify-all.bak.js'
 const T = '\t'
 
-/** Run one suite; return its "N/M passed" line, or a FAIL count if it crashed. */
+// Run one suite; return its "N/M passed" line, or a FAIL count if it crashed.
 function runSuite(file) {
 	let out = ''
 	try {
@@ -33,7 +33,6 @@ const CLIENT = 'test/client-selftest.mjs'
 const VIS = 'test/delete-visibility-check.mjs'
 const SETTLE = 'test/settle-check.mjs'
 const E2E = 'test/e2e-real-home.mjs'
-const PATHCHECK = 'test/path-resolution-check.mjs'
 
 export const MUTATIONS = [
 	// --- Host: eviction and ordering -----------------------------------------
@@ -68,14 +67,37 @@ export const MUTATIONS = [
 		from: `if (Array.isArray(listed)) snapshots = listed\n${T}} catch {\n${T}${T}snapshots = []\n${T}}\n\n${T}// Breadth-first`,
 		to: `if (false) snapshots = listed\n${T}} catch {\n${T}${T}snapshots = []\n${T}}\n\n${T}// Breadth-first`, suites: [HOST] },
 
-	// --- Host: trash placement and restore -----------------------------------
+	// --- Host: trash placement and restore (RETAINED endpoints only) ---------
+	// A delete no longer writes the trash, so the trash layout now only matters
+	// to the retained `list`/`restore`/`purgeTrash` endpoints, which
+	// `host-selftest` covers. `e2e-real-home` and `path-resolution-check` are
+	// structurally insensitive to this: neither puts anything in the trash any
+	// more, so they are deliberately not listed as suites here.
 	{ what: '回收站放进 sessions/ 之内', file: 'index.js',
 		from: `${T}return join(dshHome(), TRASH_DIR_NAME)`,
-		to: `${T}return join(sessionRoot(), TRASH_DIR_NAME)`, suites: [HOST, E2E, PATHCHECK] },
+		to: `${T}return join(sessionRoot(), TRASH_DIR_NAME)`, suites: [HOST] },
 	{ what: '恢复时重新推导 project key（不用 manifest 原路径）', file: 'index.js',
 		from: `${T}const movedBack = await movePath(join(entryDir, 'session'), originalDir)`,
 		to: `${T}const movedBack = await movePath(join(entryDir, 'session'), join(sessionRoot(), '--wrong--', sessionId))`,
 		suites: [HOST] },
+
+	// --- Host: permanent deletion and the resurrection race -------------------
+	// The whole point of the current shape: a delete destroys the bytes. These
+	// three mutations are what separate a real delete from a move-to-trash that
+	// still claims to be one in the confirmation dialog.
+	{ what: '删除只清目录不清缓存（磁盘泄漏）', file: 'index.js',
+		from: `${T}const removedCache = await removeIfPresent(cachePath)`,
+		to: `${T}const removedCache = false`, suites: [UNION, HOST] },
+	{ what: '去掉删除后的复查（孤儿缓存回来了）', file: 'index.js',
+		from: `${T}if (eviction.evicted === true) {\n${T}${T}await sleep(reapWindowMs())`,
+		to: `${T}if (false) {\n${T}${T}await sleep(reapWindowMs())`, suites: [HOST, UNION] },
+	{ what: '复查不清缓存只清目录', file: 'index.js',
+		from: `${T}${T}if (await removeIfPresent(cachePath)) revivedCache = true`,
+		to: `${T}${T}if (false) revivedCache = true`, suites: [HOST] },
+	{ what: '回退成先移进回收站（文案与行为又不一致）', file: 'index.js',
+		from: `${T}for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++`,
+		to: `${T}for (const dir of dirs) if (await movePath(dir, join(trashRoot(), sessionId))) removedDirs++`,
+		suites: [HOST, E2E] },
 
 	// --- Host: batch, annotations, retention, orphan flag ---------------------
 	{ what: '批量删除遇错即中断整批', file: 'index.js',

@@ -129,10 +129,28 @@ const cacheFile = join(cacheDir, `${target === undefined ? '' : target.id}.json`
 check('projection cache path resolves to a real file',
 	await stat(cacheFile).then(() => true, () => false), cacheFile)
 
-// 6. Sessions and cache files are 1:1 on this machine.
+// 6. No projection cache outlives its session.
+//
+// The assertion used to compare COUNTS (`cacheFiles.length === dirsExpected`),
+// and that is a weaker test than it looks: on this machine an orphan cache (a
+// session's directory destroyed, its cache rewritten back by the Host's async
+// dispose flush) was offset by a phantom directory left by a red-verification
+// mutation, so the two counts matched and the suite turned GREEN while reporting
+// nothing. Equal counts are not correspondence. It now names the offenders in
+// both directions.
+//
+// Only the cache-without-directory direction is asserted. The other direction is
+// ordinary, not a defect: the projection cache is written lazily, so a session
+// that was created but never loaded has a directory and no cache. Requiring 1:1
+// would fail on healthy data, which is how a test loses its value.
 const cacheFiles = (await readdir(cacheDir)).filter((f) => f.endsWith('.json'))
-check('session dirs and cache files correspond', cacheFiles.length === dirsExpected,
-	`${dirsExpected} dirs vs ${cacheFiles.length} cache files`)
+const cacheIds = new Set(cacheFiles.map((f) => f.slice(0, -'.json'.length)))
+const dirIds = new Set(found.map((row) => row.id))
+const cacheWithoutDir = [...cacheIds].filter((id) => !dirIds.has(id))
+const dirWithoutCache = [...dirIds].filter((id) => !cacheIds.has(id))
+check('no projection cache outlives its session directory', cacheWithoutDir.length === 0,
+	`CACHE WITHOUT DIR: ${JSON.stringify(cacheWithoutDir)}`)
+console.log(`      (info) dirs without a cache yet, which is normal: ${JSON.stringify(dirWithoutCache)}`)
 
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)
