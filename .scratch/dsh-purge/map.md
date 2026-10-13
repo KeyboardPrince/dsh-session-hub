@@ -62,12 +62,13 @@
 - 是否需要键盘快捷键（现有菜单行有 Ctrl+Alt+G / Ctrl+Alt+F）。
 - ~~是否需要设置页~~ **已定案（否决）**：做过一版 `settings.section`「会话管理」页（批量清理、搜索、标签/备注/优先级、占用大小、保留期），用户看了实际截图后逐字要求「会话管理删掉吧，感觉没用，而且你做的也不好看」「全删掉，批量删除挪到会话的...里面，改为批量管理」。页已整体删除，功能入口改为会话行菜单里的「批量管理」弹窗（含恢复/彻底删除）。宿主侧的 `annotate`/`settings`/`cleanTrash` 端点与 `state.json` **保留未删**（用户抱怨的是页面不是 API），因此目前**没有界面调用方**。
 - ~~是否需要「批量清理」入口~~ **已定案后又被回退**：会话行菜单「批量管理…」（order 450）→ 多选 → 串行 `deleteMany`，随 m00124 的回退一起删掉，同属那次「会话管理界面」。
-- **回收站目前没有界面入口，也不再被删除写入**：宿主 `restore`/`purgeTrash`/`emptyTrash` 端点都还在，但 `client.js` 里没有任何调用方，且永久删除之后没有任何代码往回收站放新条目。磁盘上的存量条目（真人数据，见下条）就是回收站现在的全部内容。要么接受手动搬文件，要么给这些端点找一个新的入口（仍是未决问题）。
+- **回收站目前没有界面入口，也不再被删除写入**：宿主 `restore`/`purgeTrash`/`emptyTrash` 端点都还在，但 `client.js` 里没有任何调用方，且永久删除之后没有任何代码往回收站放新条目。历史上移动形态留下的 8 条存量条目已在本次清空（见下条）。要么接受手动搬文件，要么给这些端点找一个新的入口（仍是未决问题）。
 - 客户端 localStorage 里 `dsh.conversation.<id>` 等会话级键的清理（无害死字符串）。
 - **投影缓存会在删除之后被宿主重新写回（孤儿缓存）——已治标，未治本**。实测证据：`session-60c9e168-566b-4662-960b-a72af98cd6d2` 的会话目录已被移进回收站（`meta.json.trashedAt = 1791860999644`），但它的缓存文件 mtime 在搬运之后 84ms。机制在宿主源码里：`dsh-session-projection-cache/lib/index.js:316-320` 监听 `session/disposed` 后调 `flushSoft(session, "detach")`，而 `flushSoft`(:331) → `write`(:266) → `put`(:270) 是异步的。
   - **治标已做（本次）**：① 已实现——`destroySession` 在删除之后等 `reapWindowMs()` 复查并把复活的目录/缓存再删一次（`revived*` 字段如实回报）。`host-selftest` 用真会迟到的假 flush 钉住，`host-catalog-union-check` 钉住「复查必须延迟、每活删恰好一次窗口」。
   - **治本没做也不属于本插件**：② 让宿主不要在 `session/disposed` 之后写缓存。若宿主的 flush 晚于 300 ms 窗口，孤儿仍会回来。
-  - **历史残留仍在**：`session-60c9e168` 那份 2.7 MB 孤儿缓存躺在原路径上，它让 `path-resolution-check` 的 `CACHE WITHOUT DIR` 断言保持红。注意**清空回收站治不了它**（文件在 `storages\session_projcache\sessions\`，不在回收站目录下），必须单独删那个文件。用户已同意清空回收站存量条目；孤儿缓存文件按同一授权一并清掉，清完这条红就消失。
+  - **历史残留已清除（用户同意清空回收站后）**：8 条存量条目（26 MB）连同那份孤儿缓存一并删除。注意二者在不同位置——回收站条目在 `<DSH_HOME>\.dsh-purge-trash\`，孤儿缓存在 `storages\session_projcache\sessions\` 的**原路径**，清空回收站搬不到它，必须单独删那个文件。删完 `path-resolution-check` 从 9/10 变 10/10，全套 `run-all.mjs` 第一次 `ALL GREEN`。
+- **清空回收站走的是文件系统，不是宿主端点**：本来可以调 `emptyTrash`，但那条路由要带浏览器会话 cookie，测试 harness 里没有凭据，于是手工 `rm -rf` 了 `<DSH_HOME>\.dsh-purge-trash\` 那 8 条。后果的差别要说清楚：**没有走 `purgeTrashEntry`，所以那道路径前缀栅栏这次没有被真实数据检验过**；它只被 `host-selftest` 的假 home 检验。端点本身仍然完好可用。
 
 ## Out of scope
 

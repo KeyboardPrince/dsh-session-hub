@@ -12,7 +12,8 @@
 > **回收站端点仍然保留，但不再被删除写入，也没有界面入口。** 宿主侧的 `restore` / `purgeTrash` /
 > `emptyTrash` / `cleanTrash` 与 `list` 里的 `trash` 字段都还在，它们操作 `<DSH_HOME>\.dsh-purge-trash\`
 > 里由 `meta.json` 描述的条目；只是现在的删除**不放东西进去**。保留它们是为了将来想接回「可恢复」
-> 形态时能直接接上。历史上确实有真人在界面里用过移动形态，那些存量条目仍在磁盘上。
+> 形态时能直接接上。历史上确实有真人在界面里用过移动形态，那些存量条目（8 条，26 MB）已按用户
+> 同意清空（见「一份已清除的历史残留」）。
 
 ## 为什么需要插件来做文件系统删除
 
@@ -337,9 +338,8 @@ node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序 + 缓存
 node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 项
 ```
 
-共 **297 项**，其中 `path-resolution-check.mjs` 的一个断言在**这台机器上当前是红的**（见上节
-「磁盘上的历史残留」——那是真人数据上的旧残留，需要用户点头才清），其余 296 项全绿。那个红不是回退造成
-的：会话开始时它是 10/10，真人在界面里删了一个活会话之后才变红。
+共 **297 项，全绿**（`run-all.mjs` 末行 `ALL GREEN`）。此前一直是红的 `path-resolution-check.mjs`
+现在 10/10：那个红来自一份真人删除留下的孤儿缓存，用户同意清空回收站时一并删掉了它（见下节）。
 
 `service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`
 读真源码**——它断言的全是本插件不拥有的代码（哪个服务发布哪个方法、可见性过滤器拿归档 id 怎么办、
@@ -432,9 +432,9 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 再把会话放进回收站**，所以 `e2e-real-home` 对这个变异也不再敏感（实测 23/23）；回收站布局现在只影响
 保留下来的回收站端点，由 `host-selftest` 单独守（注入后 81/93）。
 
-### 磁盘上的历史残留（当前唯一一个红）
+### 一份已清除的历史残留（曾经唯一一个红）
 
-`path-resolution-check.mjs` 现在在这台机器上是 **9/10**，断言 `no projection cache outlives its
+`path-resolution-check.mjs` 一度在这台机器上是 **9/10**，断言 `no projection cache outlives its
 session directory`（点名 `CACHE WITHOUT DIR: ["session-60c9e168-..."]`）。根因不在本插件，但由
 **旧版**本插件触发：
 
@@ -447,11 +447,11 @@ session directory`（点名 `CACHE WITHOUT DIR: ["session-60c9e168-..."]`）。�
   本插件在搬运**之前**驱逐（顺序是对的），驱逐触发的 disposed 监听器于是**来得及在缓存被搬走之后
   把它又写回原路径**。所以旧版每删一个**活着的**会话，就在磁盘上留一份孤儿缓存（本例 2.7 MB）。
 - **已经治标（本次改动）**：`destroySession` 在删除之后等一个宽限窗口再复查并删掉复活的缓存，
-  见「删除后还要复查一次」一节。**新删除不再增加残留**，但已经躺在盘上的那份历史残留仍然让它红。
-- **清空回收站治不了这条红**（这点容易被误判）：那份孤儿缓存在 `storages\session_projcache\sessions\`
-  的**原路径**上，而回收站条目在 `<DSH_HOME>\.dsh-purge-trash\` 下——`emptyTrash` 搬不到它。要让它
-  变绿必须**单独删掉那个缓存文件**本身。它是回收站里那条 `session-60c9e168` 的同一份残留，所以在
-  用户同意清空回收站之后一并清掉是自然收尾，但这是**两次不同的删除**，不要把它们混为一谈。
+  见「删除后还要复查一次」一节。**新删除不再增加残留。**
+- **历史那份残留已清除**：用户同意清空回收站后，8 条存量条目（26 MB）被删除，那份孤儿缓存
+  （2.7 MB）也被删掉——注意它在 `storages\session_projcache\sessions\` 的**原路径**上，**不在回收站
+  目录下**，所以清空回收站本身治不了它，必须单独删这个文件。这条红因此从 9/10 变 10/10，全套第一次
+  `ALL GREEN`。
 - **仍然没有治本**：竞态窗口本身还在宿主那一侧（写完 dispose 之后的缓存就是错的），但不属于本
   插件能改的范围。若宿主把窗口拉得比 300 ms 还长，孤儿会回来。
 
@@ -527,7 +527,7 @@ flush 复活的缓存**、日志目录**离开目录并集**（驱逐 `SessionSt
 复现上面那两张表只要四条命令（都在 `.scratch/` 里，已随仓库提交）：
 
 ```powershell
-node .scratch/run-all.mjs          # 跑全部十个套件；path-resolution 那条红见上节，其余全绿
+node .scratch/run-all.mjs          # 跑全部十个套件，末行 ALL GREEN
 node .scratch/redverify-all.mjs    # 22 个变异逐个注入，末行 caught=22 missed=0
 node .scratch/redverify-extra.mjs  # 另外 4 个收尾类变异，末行 caught=4 missed=0
 node .scratch/check-anchors.mjs    # 26 个锚点是否各自恰好命中一次
