@@ -7,7 +7,7 @@
  */
 import { mkdir, writeFile, readFile, readdir, rm, stat } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 const root = join(tmpdir(), 'dsh-purge-selftest')
@@ -204,6 +204,13 @@ const sessionsStore = {
 				const cache = join(HOME, 'storages', 'session_projcache', 'sessions', `${entry.id}.json`)
 				lateFlushAfterRm = !existsSync(cache)
 				void writeFile(cache, '{"version":7}')
+				// The projection cache is not the only dispose listener: a
+				// persistence layer can recreate the log directory the same way.
+				// Reproduce that too, so BOTH reap paths must sweep directories,
+				// not just the cache file.
+				const resurrected = join(HOME, 'sessions', PROJECT_DIR, entry.id, 'session.v4.jsonl.zstd')
+				void mkdir(dirname(resurrected), { recursive: true })
+					.then(() => writeFile(resurrected, 'resurrected-log'))
 			}, 40)
 		}
 	},
@@ -722,8 +729,11 @@ check('once the child stopped, the cascade destroys it too',
 		res.status === 200 && idem.alreadyGone === true && idem.removedDirs === 0, JSON.stringify(idem))
 	check('REGRESSION: the SECOND click of a stale row does not leak the revived cache',
 		!existsSync(GHOST_CACHE), `cache survived: ${existsSync(GHOST_CACHE)}`)
+	check('REGRESSION: the second click also reaps a resurrected LOG directory',
+		!existsSync(join(HOME, 'sessions', PROJECT_DIR, GHOST)),
+		`dir survived: ${existsSync(join(HOME, 'sessions', PROJECT_DIR, GHOST))}`)
 	check('the idempotent reap is reported honestly',
-		idem.revivedCache === true && idem.revived === true, JSON.stringify(idem))
+		idem.revivedCache === true && idem.revivedDirs === 1 && idem.revived === true, JSON.stringify(idem))
 	flushOnDispose = null
 	liveEntries.delete(GHOST)
 }

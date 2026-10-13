@@ -413,9 +413,20 @@ async function destroySession(ctx, sessionId) {
 		// already gone — the exact race the non-idempotent path reaps below.
 		// This branch must reap too, or the SECOND click of a stale row is the
 		// one that strands the orphan: first click cleans, second click leaks.
+		let revivedDirs = 0
 		let revivedCache = false
 		if (eviction.evicted === true) {
 			await sleep(reapWindowMs())
+			// The re-check must sweep the log directories too, not only the cache.
+			// `findSessionDirs` ran BEFORE the eviction, so a directory recreated
+			// by a dispose listener in the window between that scan and here is
+			// invisible to the `dirs.length === 0` test above — the same
+			// resurrection the main path reaps below, and the idempotent path has
+			// to stay symmetric with it or the second click trades a leaked cache
+			// for a leaked empty directory.
+			for (const dir of await findSessionDirs(sessionId)) {
+				if (await removeIfPresent(dir)) revivedDirs++
+			}
 			revivedCache = await removeIfPresent(cachePath)
 		}
 		const released = await releaseRegistryReferences(ctx, sessionId)
@@ -424,7 +435,7 @@ async function destroySession(ctx, sessionId) {
 			sessionId, removedDirs: 0, removedCache: revivedCache,
 			evicted: eviction.evicted, eviction: eviction.reason,
 			released, announced, wasLive, alreadyGone: true,
-			revived: revivedCache, revivedDirs: 0, revivedCache,
+			revived: revivedDirs > 0 || revivedCache, revivedDirs, revivedCache,
 		}
 	}
 

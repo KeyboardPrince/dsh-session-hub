@@ -53,8 +53,11 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 才付这个等待（冷会话不可能复活，不付）。
 
 复查有**两处**，不止主路径：幂等分支（要删的文件早已不在、第二次点击的那条陈旧行）同样先驱逐，
-同样会招来那次迟到的 flush，所以它同样要等窗口并复查缓存。这是 2026-10 审计修掉的第二个真 bug：
-修之前，删掉一个会话再清理它的陈旧行——一个最常见的操作顺序——本身就会留下孤儿缓存。
+同样会招来那次迟到的 flush，所以它同样要等窗口并复查——而且**复查的不止缓存**：目录扫描发生在
+驱逐之前，一个 dispose 监听器可以在那之后重新写回一个日志目录，`dirs.length === 0` 的判断看不见
+它，所以幂等复查要重新扫描、把目录和缓存一起清掉。这是 2026-10 审计修掉的第二个真 bug：
+修之前，删掉一个会话再清理它的陈旧行——一个最常见的操作顺序——本身就会留下孤儿缓存（第二轮
+审计又补上了目录这一半：只清缓存会留一个空目录）。
 
 **这是治标，不是治本。** 竞态窗口还在：flush 若晚于复查落地，孤儿仍然回来。治本要在宿主那个
 `session/disposed` 监听器里做（写完 dispose 之后的缓存本身就是错的），但那不属于本插件。
@@ -335,7 +338,7 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 
 ```powershell
 node test/guard-check.mjs                 # 自测护栏本身（含清扫的安全边界），21 项
-node test/host-selftest.mjs               # 假 DSH_HOME：永久删除、级联、级联运行闸、复查、幂等 reap，101 项
+node test/host-selftest.mjs               # 假 DSH_HOME：永久删除、级联、级联运行闸、复查、幂等 reap，102 项
 node test/client-selftest.mjs             # 桩 React 驱动：菜单行与确认弹窗，40 项
 node test/path-resolution-check.mjs       # 对真实磁盘验证路径推导，10 项
 node test/e2e-real-home.mjs               # 对真实 home 跑真代码（销毁 + 断言回收站里没有它），23 项
@@ -346,7 +349,7 @@ node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序 + 缓存
 node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 项
 ```
 
-共 **305 项，全绿**（`run-all.mjs` 末行 `ALL GREEN`）。此前一直是红的 `path-resolution-check.mjs`
+共 **306 项，全绿**（`run-all.mjs` 末行 `ALL GREEN`）。此前一直是红的 `path-resolution-check.mjs`
 现在 10/10：那个红来自一份真人删除留下的孤儿缓存，用户同意清空回收站时一并删掉了它（见下节）。
 
 `service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`
@@ -355,14 +358,14 @@ node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 
 代码无关的脆弱点，已消除。
 
 每个回归套件都做过**变红验证**——把旧实现或错误实现放回去，确认它真的抓得住这个 bug，而不是碰巧通过。
-表中的每个数字都是实测的，可以一次复现：`node .scratch/redverify-all.mjs`（24 个变异）与
+表中的每个数字都是实测的，可以一次复现：`node .scratch/redverify-all.mjs`（25 个变异）与
 `node .scratch/redverify-extra.mjs`（4 个），各自做「注入 → 跑 → 还原 → 再跑」，末行分别打印
-`caught=24 missed=0` 与 `caught=4 missed=0`。判定是**每个变异单独注入**时做的；一次注入多个变异会
+`caught=25 missed=0` 与 `caught=4 missed=0`。判定是**每个变异单独注入**时做的；一次注入多个变异会
 互相掩盖，所以不能合并跑。
 
 `.scratch/check-anchors.mjs` 另外校验锚点本身：每个变异必须**恰好命中一次**。命中 0 次说明锚点已
 随代码腐烂，命中 >1 次更危险——`String.replace` 只替第一处，变异会静静注入到别处而报告仍写「已捕获」。
-当前是 `28/28 anchors match exactly once`。
+当前是 `29/29 anchors match exactly once`。
 
 **一个必须知道的坑**：这台机器上 `core.autocrlf=true`，所以 `git checkout <rev> -- <file>` 会把
 LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多行锚点**假死**，报告却说覆盖率腐烂了。
@@ -374,32 +377,33 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 | 变异（把什么放回去） | 抓到它的套件 | 注入后 | 还原后 |
 |---|---|---|---|
 | 不驱逐活会话，只删文件 | `host-catalog-union-check.mjs` | 24/37 | 37/37 |
-| 　同上 | `host-selftest.mjs` | 93/101 | 101/101 |
+| 　同上 | `host-selftest.mjs` | 94/102 | 102/102 |
 | 把驱逐挪到删文件之后（顺序反了） | `host-catalog-union-check.mjs` | 27/37 | 37/37 |
-| 　同上 | `host-selftest.mjs` | 95/101 | 101/101 |
-| 保留归档成员资格（把归档当隐藏手段） | `host-selftest.mjs` | 99/101 | 101/101 |
+| 　同上 | `host-selftest.mjs` | 96/102 | 102/102 |
+| 保留归档成员资格（把归档当隐藏手段） | `host-selftest.mjs` | 100/102 | 102/102 |
 | 　同上 | `host-catalog-union-check.mjs` | 36/37 | 37/37 |
 | `isLive` 只查 `agents` | `host-catalog-union-check.mjs` | 36/37 | 37/37 |
-| 　同上 | `host-selftest.mjs` | 100/101 | 101/101 |
-| 去掉 subagent 拒绝（路由可直接删子会话） | `host-selftest.mjs` | 96/101 | 101/101 |
-| 去掉回收站条目路径栅栏（路径穿越） | `host-selftest.mjs` | 100/101 | 101/101 |
-| 不级联清理子代理子会话 | `host-selftest.mjs` | 92/101 | 101/101 |
-| 不回退到 header 图，只看 `listDescendants` | `host-selftest.mjs` | 92/101 | 101/101 |
-| 回收站放进 `sessions/` 之内 | `host-selftest.mjs` | 89/101 | 101/101 |
-| 恢复时重新推导 project key（不用 manifest 原路径） | `host-selftest.mjs` | 100/101 | 101/101 |
+| 　同上 | `host-selftest.mjs` | 101/102 | 102/102 |
+| 去掉 subagent 拒绝（路由可直接删子会话） | `host-selftest.mjs` | 97/102 | 102/102 |
+| 去掉回收站条目路径栅栏（路径穿越） | `host-selftest.mjs` | 101/102 | 102/102 |
+| 不级联清理子代理子会话 | `host-selftest.mjs` | 93/102 | 102/102 |
+| 不回退到 header 图，只看 `listDescendants` | `host-selftest.mjs` | 93/102 | 102/102 |
+| 回收站放进 `sessions/` 之内 | `host-selftest.mjs` | 90/102 | 102/102 |
+| 恢复时重新推导 project key（不用 manifest 原路径） | `host-selftest.mjs` | 101/102 | 102/102 |
 | **删除只清目录不清缓存（磁盘泄漏）** | `host-catalog-union-check.mjs` | 34/37 | 37/37 |
-| 　同上 | `host-selftest.mjs` | 98/101 | 101/101 |
-| **去掉删除后的复查·主路径（孤儿缓存回来了）** | `host-selftest.mjs` | 99/101 | 101/101 |
+| 　同上 | `host-selftest.mjs` | 99/102 | 102/102 |
+| **去掉删除后的复查·主路径（孤儿缓存回来了）** | `host-selftest.mjs` | 100/102 | 102/102 |
 | 　同上 | `host-catalog-union-check.mjs` | 34/37 | 37/37 |
-| **去掉删除后的复查·幂等分支（第二次点击泄漏）** | `host-selftest.mjs` | 100/101 | 101/101 |
-| **复查不清缓存只清目录** | `host-selftest.mjs` | 99/101 | 101/101 |
-| **级联不查子会话是否运行（销毁运行中代理的日志）** | `host-selftest.mjs` | 98/101 | 101/101 |
-| **回退成先移进回收站（文案与行为又不一致）** | `host-selftest.mjs` | 98/101 | 101/101 |
+| **去掉删除后的复查·幂等分支（第二次点击泄漏）** | `host-selftest.mjs` | 101/102 | 102/102 |
+| **复查不清缓存只清目录** | `host-selftest.mjs` | 100/102 | 102/102 |
+| **幂等复查不清目录（第二次点击留空目录）** | `host-selftest.mjs` | 100/102 | 102/102 |
+| **级联不查子会话是否运行（销毁运行中代理的日志）** | `host-selftest.mjs` | 99/102 | 102/102 |
+| **回退成先移进回收站（文案与行为又不一致）** | `host-selftest.mjs` | 99/102 | 102/102 |
 | 　同上 | `e2e-real-home.mjs` | 22/23 | 23/23 |
-| 批量删除遇错即中断整批 | `host-selftest.mjs` | 崩溃（4 项 FAIL） | 101/101 |
-| 清空标签/备注/优先级后仍留一行状态 | `host-selftest.mjs` | 98/101 | 101/101 |
-| 保留期清理忽略时间窗口 | `host-selftest.mjs` | 98/101 | 101/101 |
-| 孤儿判定过度标记（凡 subagent 皆孤儿） | `host-selftest.mjs` | 100/101 | 101/101 |
+| 批量删除遇错即中断整批 | `host-selftest.mjs` | 崩溃（4 项 FAIL） | 102/102 |
+| 清空标签/备注/优先级后仍留一行状态 | `host-selftest.mjs` | 99/102 | 102/102 |
+| 保留期清理忽略时间窗口 | `host-selftest.mjs` | 99/102 | 102/102 |
+| 孤儿判定过度标记（凡 subagent 皆孤儿） | `host-selftest.mjs` | 101/102 | 102/102 |
 | 客户端收尾又去 `archiveSession`（上一版的真实回归） | `delete-visibility-check.mjs` | 12/14 | 14/14 |
 | 不看目录成员资格，无条件报成功 | `settle-check.mjs` | 10/16 | 16/16 |
 | 行没消失却不给任何提示（通知不弹） | `client-selftest.mjs` | 37/40 | 40/40 |
@@ -414,10 +418,12 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 `cleanTrash` 无从可扫。修法是让测试**自己造**条目（`host-selftest.mjs` 的 `seedTrashEntry()`），
 而不是放弃这条断言。这是那次改动里最容易做错的一步。
 
-加粗的六条是永久删除形态自带的变异。「去掉删除后的复查」是**两处独立的代码**——主删除路径和
+加粗的七条是永久删除形态自带的变异。「去掉删除后的复查」是**两处独立的代码**——主删除路径和
 幂等分支（文件早已不在时的第二次点击）各有一次复查——所以拆成两个变异：`String.replace` 只替
-第一处，一个合并锚点会让另一处漏网而报告仍写「已捕获」。「级联不查子会话是否运行」守的是
-本次审计修掉的真 bug：级联删除的子会话若还在运行，直接 `rm` 会撕裂它的日志写入。
+第一处，一个合并锚点会让另一处漏网而报告仍写「已捕获」。「复查不清缓存只清目录」和「幂等复查
+不清目录」守的是复查本身的完整性：两处复查各自都要把缓存**和**目录清干净，少一半就漏。「级联
+不查子会话是否运行」守的是本次审计修掉的真 bug：级联删除的子会话若还在运行，直接 `rm` 会撕裂
+它的日志写入。
 
 回退掉「批量管理」弹窗时，另外 17 条只守那套弹窗的变异（占用大小、孤儿/运行中徽章、回收站行的
 恢复按钮、标题回退、副标题、全选、页签、两处确认……）**一并删除**，因为没有对应实现可注入了。
@@ -445,7 +451,7 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 还有一条**必须诚实说明**：`path-resolution-check.mjs` 对「回收站放进 `sessions/`」这个变异**不敏感**。
 它检查的是真实磁盘上路径推导的对错，不检查回收站放在哪。而且自从删除改为就地销毁，**没有任何东西
 再把会话放进回收站**，所以 `e2e-real-home` 对这个变异也不再敏感（实测 23/23）；回收站布局现在只影响
-保留下来的回收站端点，由 `host-selftest` 单独守（注入后 81/93）。
+保留下来的回收站端点，由 `host-selftest` 单独守（注入后 90/102）。
 
 ### 一份已清除的历史残留（曾经唯一一个红）
 
@@ -543,9 +549,9 @@ flush 复活的缓存**、日志目录**离开目录并集**（驱逐 `SessionSt
 
 ```powershell
 node .scratch/run-all.mjs          # 跑全部十个套件，末行 ALL GREEN
-node .scratch/redverify-all.mjs    # 24 个变异逐个注入，末行 caught=24 missed=0
+node .scratch/redverify-all.mjs    # 25 个变异逐个注入，末行 caught=25 missed=0
 node .scratch/redverify-extra.mjs  # 另外 4 个收尾类变异，末行 caught=4 missed=0
-node .scratch/check-anchors.mjs    # 28 个锚点是否各自恰好命中一次
+node .scratch/check-anchors.mjs    # 29 个锚点是否各自恰好命中一次
 ```
 
 `.scratch/check-anchors.mjs` 是给变红验证自身的护栏：它**直接 import 上面两个脚本的 `MUTATIONS`**
