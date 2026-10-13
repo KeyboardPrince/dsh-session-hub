@@ -83,17 +83,27 @@ export const MUTATIONS = [
 
 	// --- Host: permanent deletion and the resurrection race -------------------
 	// The whole point of the current shape: a delete destroys the bytes. These
-	// three mutations are what separate a real delete from a move-to-trash that
-	// still claims to be one in the confirmation dialog.
+	// mutations are what separate a real delete from a move-to-trash that still
+	// claims to be one in the confirmation dialog. The reap exists on TWO paths
+	// (the main destroy and the idempotent second click), so "remove the
+	// re-check" is two separate mutations — String.replace only rewrites the
+	// first occurrence, and one combined anchor would silently leave the other
+	// path intact while the report claimed full coverage.
 	{ what: '删除只清目录不清缓存（磁盘泄漏）', file: 'index.js',
 		from: `${T}const removedCache = await removeIfPresent(cachePath)`,
 		to: `${T}const removedCache = false`, suites: [UNION, HOST] },
-	{ what: '去掉删除后的复查（孤儿缓存回来了）', file: 'index.js',
-		from: `${T}if (eviction.evicted === true) {\n${T}${T}await sleep(reapWindowMs())`,
-		to: `${T}if (false) {\n${T}${T}await sleep(reapWindowMs())`, suites: [HOST, UNION] },
+	{ what: '去掉删除后的复查·主路径（孤儿缓存回来了）', file: 'index.js',
+		from: `${T}let revivedDirs = 0\n${T}let revivedCache = false\n${T}if (eviction.evicted === true) {`,
+		to: `${T}let revivedDirs = 0\n${T}let revivedCache = false\n${T}if (false) {`, suites: [HOST, UNION] },
+	{ what: '去掉删除后的复查·幂等分支（第二次点击泄漏）', file: 'index.js',
+		from: `${T}${T}let revivedCache = false\n${T}${T}if (eviction.evicted === true) {`,
+		to: `${T}${T}let revivedCache = false\n${T}${T}if (false) {`, suites: [HOST] },
 	{ what: '复查不清缓存只清目录', file: 'index.js',
 		from: `${T}${T}if (await removeIfPresent(cachePath)) revivedCache = true`,
 		to: `${T}${T}if (false) revivedCache = true`, suites: [HOST] },
+	{ what: '级联不查子会话是否运行（销毁运行中代理的日志）', file: 'index.js',
+		from: `${T}${T}const childActivity = await sessionActivity(ctx, child)`,
+		to: `${T}${T}const childActivity = []`, suites: [HOST] },
 	{ what: '回退成先移进回收站（文案与行为又不一致）', file: 'index.js',
 		from: `${T}for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++`,
 		to: `${T}for (const dir of dirs) if (await movePath(dir, join(trashRoot(), sessionId))) removedDirs++`,

@@ -79,8 +79,14 @@ let apiRoute
 const registryCalls = []
 /** Events emitted by the plugin, as `[event, ...args]`. */
 const emitted = []
-/** Canned activity answer. */
+/** Canned activity answer for the parent-activity gate. */
 let activity = []
+/**
+ * Per-session canned activity, read by the cascade's child gate: the waterfall
+ * is queried per session id, and a running subagent reports under ITS id,
+ * which the parent's own check never sees.
+ */
+const activityBySession = new Map()
 
 const ctx = {
 	effect: (fn) => { fn(); return () => {} },
@@ -151,7 +157,11 @@ const ctx = {
 		}
 		return undefined
 	},
-	waterfall: async (_event, _payload, fallback) => (activity.length > 0 ? activity : fallback()),
+	waterfall: async (_event, payload, fallback) => {
+		const specific = payload?.sessionId !== undefined ? activityBySession.get(payload.sessionId) : undefined
+		if (specific !== undefined) return specific
+		return activity.length > 0 ? activity : fallback()
+	},
 }
 
 /** Sessions the fake registry can resolve, and the ones it has archived. */
@@ -648,6 +658,75 @@ res = await post({ sessionId: QUIET })
 const quiet = await res.json()
 check('a delete with nothing resurrected reports revived=false',
 	quiet.ok === true && quiet.revived === false && quiet.removedDirs === 1, JSON.stringify(quiet))
+
+// 13. The cascade gates every child on ITS OWN activity, not the parent's.
+//
+// The parent gate queries the activity waterfall for the parent id; a subagent
+// that is still running reports under ITS id, which the parent's check never
+// sees. The move-to-trash build could survive being wrong here (a moved log is
+// recoverable); a destroy cannot — `rm`-ing the log under a running agent
+// corrupts its write. So a running child must be skipped and RECORDED while the
+// parent still goes; and it must be deletable later, once it stops.
+{
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, S1, 'session.v4.jsonl.zstd'), 'log-one-again')
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, S3), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd'), 'log-side-again')
+	liveEntries.set(S1, { id: S1, session: { id: S1 }, announced: true })
+	activityBySession.set(S3, [{ kind: 'turn', items: [] }])
+	res = await post({ sessionId: S1 })
+	const gated = await res.json()
+	check('REGRESSION: the parent still deletes when one of its children is running',
+		res.status === 200 && gated.ok === true && !existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)),
+		JSON.stringify(gated).slice(0, 160))
+	check('REGRESSION: a RUNNING child in the cascade is skipped, its bytes untouched',
+		existsSync(join(HOME, 'sessions', PROJECT_DIR, S3, 'session.v4.jsonl.zstd')),
+		'child log destroyed')
+	check('the skipped child is recorded with the running-refusal reason',
+		Array.isArray(gated.cascaded) && gated.cascaded.some((c) =>
+			c.sessionId === S3 && c.removed === false && c.reason.includes('运行')),
+		JSON.stringify(gated.cascaded))
+	check('the cascade reap did not resurrect the parent',
+		!existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)) && gated.revived === false,
+		JSON.stringify(gated))
+	activityBySession.delete(S3)
+	liveEntries.delete(S1)
+}
+
+// Now that the child has stopped, the SAME cascade path must take it.
+await mkdir(join(HOME, 'sessions', PROJECT_DIR, S1), { recursive: true })
+await writeFile(join(HOME, 'sessions', PROJECT_DIR, S1, 'session.v4.jsonl.zstd'), 'log-one-final')
+liveEntries.set(S1, { id: S1, session: { id: S1 }, announced: true })
+res = await post({ sessionId: S1 })
+const ungated = await res.json()
+check('once the child stopped, the cascade destroys it too',
+	res.status === 200 && ungated.ok === true
+	&& !existsSync(join(HOME, 'sessions', PROJECT_DIR, S3))
+	&& ungated.cascaded?.some((c) => c.sessionId === S3 && c.removed === true),
+	JSON.stringify(ungated.cascaded))
+
+// 14. The IDEMPOTENT path reaps too.
+//
+// Second click on a stale row: the files are already gone, but the session is
+// still in the live store, so the eviction still fires `session/disposed` — and
+// the async flush still writes the cache back at the original path. First click
+// cleans, second click leaks — unless THIS path re-checks as well.
+{
+	const GHOST = 'session-abababab-bbbb-bbbb-bbbb-cccccccccccc'
+	const GHOST_CACHE = join(HOME, 'storages', 'session_projcache', 'sessions', `${GHOST}.json`)
+	liveEntries.set(GHOST, { id: GHOST, session: { id: GHOST }, announced: true })
+	flushOnDispose = GHOST
+	res = await post({ sessionId: GHOST })
+	const idem = await res.json()
+	check('the idempotent delete of a fileless live session reports alreadyGone',
+		res.status === 200 && idem.alreadyGone === true && idem.removedDirs === 0, JSON.stringify(idem))
+	check('REGRESSION: the SECOND click of a stale row does not leak the revived cache',
+		!existsSync(GHOST_CACHE), `cache survived: ${existsSync(GHOST_CACHE)}`)
+	check('the idempotent reap is reported honestly',
+		idem.revivedCache === true && idem.revived === true, JSON.stringify(idem))
+	flushOnDispose = null
+	liveEntries.delete(GHOST)
+}
 
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)

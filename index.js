@@ -407,12 +407,24 @@ async function destroySession(ctx, sessionId) {
 		// failed to drop the row, and the user clicked the stale row again.
 		// Refusing would be technically truthful and practically useless, so
 		// treat the second click as an idempotent delete.
+		//
+		// The eviction above STILL fires `session/disposed`, and its async
+		// flush can write a cache file back for a session whose files are
+		// already gone — the exact race the non-idempotent path reaps below.
+		// This branch must reap too, or the SECOND click of a stale row is the
+		// one that strands the orphan: first click cleans, second click leaks.
+		let revivedCache = false
+		if (eviction.evicted === true) {
+			await sleep(reapWindowMs())
+			revivedCache = await removeIfPresent(cachePath)
+		}
 		const released = await releaseRegistryReferences(ctx, sessionId)
 		const announced = announceRemoval(ctx, sessionId)
 		return {
-			sessionId, removedDirs: 0, removedCache: false,
+			sessionId, removedDirs: 0, removedCache: revivedCache,
 			evicted: eviction.evicted, eviction: eviction.reason,
 			released, announced, wasLive, alreadyGone: true,
+			revived: revivedCache, revivedDirs: 0, revivedCache,
 		}
 	}
 
@@ -947,6 +959,18 @@ async function purgeSession(ctx, sessionId) {
 	const cascaded = []
 	for (const child of children) {
 		try {
+			// The parent's own activity gate does not necessarily cover a child:
+			// the waterfall is queried per session id, and a subagent that is
+			// still running reports under ITS id. The move-to-trash build could
+			// afford to skip this check (a moved file is recoverable); a destroy
+			// cannot — `rm`-ing the log of a running agent corrupts the write.
+			// So every child is gated here, same refusal code as the parent.
+			const childActivity = await sessionActivity(ctx, child)
+			if (childActivity.length > 0) {
+				const error = new Error('这个子会话仍在运行，已跳过它的删除。')
+				error.code = 'session-running'
+				throw error
+			}
 			const childResult = await destroySession(ctx, child)
 			cascaded.push({ sessionId: child, removed: true, removedDirs: childResult.removedDirs })
 		} catch (error) {
