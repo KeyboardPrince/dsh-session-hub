@@ -1,8 +1,16 @@
 {
   "name": "@local/dsh-purge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Permanently delete DSH conversations from the session row menu, destroying their log directories and projection caches in place and cascading into their subagent children",
+  "license": "MIT",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "session",
+    "delete",
+    "purge"
+  ],
   "type": "module",
   "icon": "./icon.svg",
   "exports": {
@@ -17,7 +25,10 @@
     "client.js",
     "cordis.patch.yml",
     "icon.svg",
-    "locale/*.json"
+    "locale/*.json",
+    "README.md",
+    "GLOSSARY.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -30,6 +41,11 @@
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-workspace"
       ]
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.2.1-rc.2": "compatible"
+      }
     }
   }
 }
