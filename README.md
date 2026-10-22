@@ -262,7 +262,7 @@ client.js           客户端半：一行菜单项 + 确认弹窗（869 行，pl
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
 test/               十个自测套件 + 两个工具模块（guard.mjs 护栏、read-shipped.mjs 直读 asar）
-.scratch/           决策工单（dsh-purge/）+ 变红验证工具（其它探针脚本已 .gitignore）
+.scratch/           决策工单（dsh-purge/、hardening/、session-management/）+ 变红验证工具（一次性探针用完即删）
 ```
 
 客户端半是**纯 JavaScript、无需构建**：宿主直接原样把 `client.js` 发给浏览器。它不 import 任何
@@ -566,5 +566,5 @@ node .scratch/check-anchors.mjs    # 29 个锚点是否各自恰好命中一次
 会把回退出来的文件写成 CRLF，让多行锚点整批假死——先跑 `node .scratch/fix-eol.mjs <file...>`
 归一化行尾，再判断。
 
-其余约 180 个一次性探针脚本与 asar dump 已被 `.scratch/.gitignore` 排除——它们的价值在打印出来的
-那一刻就用完了，不该进仓库。
+一次性探针脚本与 asar dump 从不进仓库，用完即删（2026-10-22 一次清掉 248 个）。它们的价值在打印出来的
+那一刻就用完了，`.scratch/.gitignore` 保证新产生的那些也留在版本库外。
