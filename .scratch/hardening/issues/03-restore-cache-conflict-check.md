@@ -1,14 +1,14 @@
-# 03: restore 的缓存路径冲突检查
+# 03: 恢复回收站条目不覆盖现有投影缓存
 
 **Type:** task
 
-**What to build:** 恢复回收站条目前检查 `manifest.originalCachePath` 是否已被占用：被占用时返回 409 `restore-conflict`（与目录冲突同款语义），而不是让 `rename` 抛错进入半残状态、或走 EXDEV 复制分支静默覆盖现有缓存。目录冲突检查已有，本工单把缓存补齐。
+**What to build:** 恢复一个回收站条目时，若它的投影缓存原位置已被占用，恢复被拒绝并返回与目录冲突同款语义的 409，回收站条目原样保留；未被占用时恢复行为不变。绝不静默覆盖现有缓存，也不走到半途留下半残状态。目录冲突已有检查，本票把缓存补齐。
 
-**Blocked by:** None (can start immediately)
+**Blocked by:** `.scratch/session-management/issues/01`（形态决策须选中可恢复形态）、`.scratch/session-management/issues/02`（条目写入者，没有它恢复没有输入）
 
 **Status:** ready-for-agent
 
-- [ ] `originalCachePath` 已存在时 restore 返回 409，回收站条目完好无损
-- [ ] 未占用时行为不变（200，缓存原路恢复）
-- [ ] `host-selftest` 覆盖占用/未占用两条路径
-- [ ] README「已知不修项」中 restore 条目更新
+- [ ] 投影缓存原路径已被占用时恢复返回 409，回收站条目完好无损
+- [ ] 未被占用时行为不变（200，缓存原路恢复）
+- [ ] 占用与未占用两条路径宿主测试都覆盖
+- [ ] dsh-purge map.md 的「不修但已复核」清单补记一笔：恢复的缓存路径冲突已修（此前未单列条目）

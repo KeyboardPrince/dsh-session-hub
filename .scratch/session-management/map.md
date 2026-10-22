@@ -7,7 +7,7 @@
 ## Decisions so far
 
 - 工单索引见 `issues/`，frontier 从 01 开始（Type: grilling 决策工单）。
-- 01 的结论决定 02–05 的具体形态。
+- 01 的结论决定 02–06 的具体形态（07 是独立研究，不受它约束）。
 
 ## Not yet specified
 

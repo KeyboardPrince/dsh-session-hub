@@ -1,14 +1,14 @@
-# 02: state.json 写入串行化
+# 02: 并发标注不丢更新
 
 **Type:** task
 
-**What to build:** `annotate` 与 `settings` 的读改写走单写者队列，消除并发丢更新；`state.json.tmp` 交错写坏文件的理论窗口随之消失。读取端对损坏文件的容错（返回空状态）保持不变，作为最后防线。
+**What to build:** 两个调用同时修改同一会话的标注（标签/备注/优先级）或设置时，最终落盘的结果不丢任何一方的修改，也不会写坏状态文件。读取端对损坏文件的容错（当作空状态）保持不变，作为最后防线。
 
 **Blocked by:** None (can start immediately)
 
 **Status:** ready-for-agent
 
-- [ ] 并发多个 `annotate` 请求同一会话，最终 `state.json` 保留最后一次的完整写入且文件是合法 JSON
-- [ ] `annotate` 与 `settings` 并发不再互相覆盖对方的字段
-- [ ] 写队列在 `host-selftest` 有并发用例钉住
-- [ ] README「已知不修项」中 state.json 并发条目更新
+- [ ] 并发多个标注请求同一会话后，状态文件是合法 JSON，保留最后一次的完整写入
+- [ ] 标注与设置并发时不再互相覆盖对方的字段
+- [ ] 并发写路径在宿主测试有用例钉住
+- [ ] dsh-purge map.md 的「不修但已复核」清单补记一笔：标注并发写已修（此前未单列条目）
