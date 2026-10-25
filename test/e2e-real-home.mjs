@@ -45,6 +45,9 @@ const TARGET = `session-${SYNTHETIC_MARKER}-0000-0000-000000000000`
 const PROJECT = '--C-Users-Administrator-Desktop-plugin-dsh-purge--'
 const TARGET_DIR = join(ROOT, PROJECT, TARGET)
 const TARGET_CACHE = join(CACHE_DIR, `${TARGET}.json`)
+// The rewind plugin's per-session snapshot dir, which the delete must cover
+// too when the dsh-rewind-plugin is installed. Seeded below to prove it goes.
+const SNAPSHOT_DIR = join(HOME, 'rewind-snapshots', TARGET)
 
 const results = []
 const check = (name, ok, detail = '') => {
@@ -91,6 +94,8 @@ process.on('exit', () => {
 await mkdir(TARGET_DIR, { recursive: true })
 await writeFile(join(TARGET_DIR, 'session.v4.jsonl.zstd'), 'dsh-purge selftest payload')
 await writeFile(TARGET_CACHE, JSON.stringify({ version: 7, record: { identity: { formatVersion: 4 } } }))
+await mkdir(join(SNAPSHOT_DIR, '1275'), { recursive: true })
+await writeFile(join(SNAPSHOT_DIR, '1275', 'blob'), 'dsh-purge selftest snapshot')
 
 check('throwaway session directory created', existsSync(TARGET_DIR))
 check('throwaway cache file created', existsSync(TARGET_CACHE))
@@ -186,6 +191,7 @@ check('released the archive + pin records, and NEVER archived it',
 // sitting in the user's home — which is exactly what these two checks catch.
 check('throwaway session directory destroyed', !existsSync(TARGET_DIR))
 check('throwaway cache file destroyed', !existsSync(TARGET_CACHE))
+check('throwaway rewind snapshot dir destroyed', !existsSync(SNAPSHOT_DIR))
 const trashResidue = []
 for (const dir of TRASH_DIRS) {
 	if (!existsSync(dir)) continue

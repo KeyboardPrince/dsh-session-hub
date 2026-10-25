@@ -137,8 +137,8 @@ check('a session leaves the SessionStore only via the enter() disposer',
 // ---------------------------------------------------------------------------
 
 check('`startSession` is the New Session flow (creates a Session)',
-	/startSession\(workspaceId\)\s*\{[\s\S]{0,600}?this\.openWorkspace\(target\)/.test(uiWorkspace)
-	&& /reuseOrCreateBlank\(workspace\)\s*\{[\s\S]{0,600}?this\.sessions\.create\(/.test(uiWorkspace))
+	/startSession\(workspaceId, options\)\s*\{[\s\S]{0,1300}?this\.openWorkspace\(target/.test(uiWorkspace)
+	&& /createNamed\(request\)\s*\{[\s\S]{0,300}?this\.sessions\.create\(/.test(uiWorkspace))
 check('the plugin never calls startSession',
 	!/uiWorkspace\s*\??\.\s*startSession\s*[?(]/.test(code(client)))
 check('`openSession` is the non-creating navigation the plugin uses',

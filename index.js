@@ -132,6 +132,26 @@ function projectionCachePath(sessionId) {
 	return join(dshHome(), 'storages', 'session_projcache', 'sessions', `${sessionId}.json`)
 }
 
+/**
+ * The per-session snapshot directory kept by the dsh-rewind-plugin, when that
+ * plugin is installed.
+ *
+ * The rewind plugin stores "before-write" workspace file backups under
+ * `<dsh home>/rewind-snapshots/<safeSessionId>/` — one directory per session,
+ * dedup refs are session-relative, so removing the whole directory is exactly
+ * what that plugin's own `clearSession` does. The name on disk is the session
+ * id after the rewind plugin's `safeSessionId` (only `[A-Za-z0-9._-]`
+ * survive, `.`/`..` collapse to `session`); dsh-purge's `isSessionId` admits
+ * the same character class, so the plain id reproduces the directory name.
+ *
+ * Deletion here must be conditional on existence, never on a plugin-version
+ * probe: an absent directory is the ordinary case when the rewind plugin is
+ * not installed, and a missing directory must never fail the delete.
+ */
+function rewindSnapshotDir(sessionId) {
+	return join(dshHome(), 'rewind-snapshots', sessionId)
+}
+
 /** The trash root: one directory per trashed session, holding its files. */
 function trashRoot() {
 	return join(dshHome(), TRASH_DIR_NAME)
@@ -393,6 +413,8 @@ async function destroySession(ctx, sessionId) {
 	const dirs = await findSessionDirs(sessionId)
 	const cachePath = projectionCachePath(sessionId)
 	const cacheExisted = await exists(cachePath)
+	const snapshotDir = rewindSnapshotDir(sessionId)
+	const snapshotExisted = await exists(snapshotDir)
 	const wasLive = isLive(ctx, sessionId)
 
 	// EVICT FIRST, then delete. This is the step that actually removes the row,
@@ -402,7 +424,7 @@ async function destroySession(ctx, sessionId) {
 	// leaving a live-looking row for a session whose bytes are gone.
 	const eviction = await evictFromLiveStore(ctx, sessionId)
 
-	if (dirs.length === 0 && cacheExisted === false) {
+	if (dirs.length === 0 && cacheExisted === false && snapshotExisted === false) {
 		// Nothing left to remove: an earlier delete succeeded while the client
 		// failed to drop the row, and the user clicked the stale row again.
 		// Refusing would be technically truthful and practically useless, so
@@ -429,11 +451,17 @@ async function destroySession(ctx, sessionId) {
 			}
 			revivedCache = await removeIfPresent(cachePath)
 		}
+		// Snapshots never revive: only the harness's own dispose flush writes
+		// back, and the rewind plugin has no listener on that path. But a
+		// snapshot dir may exist for a session whose log and cache are already
+		// gone (deleted before this plugin covered snapshots) — reap it here so
+		// the stale-row click cleans it too.
+		const removedSnapshots = await removeIfPresent(snapshotDir)
 		const released = await releaseRegistryReferences(ctx, sessionId)
 		const announced = announceRemoval(ctx, sessionId)
 		return {
 			sessionId, removedDirs: 0, removedCache: revivedCache,
-			evicted: eviction.evicted, eviction: eviction.reason,
+			removedSnapshots, evicted: eviction.evicted, eviction: eviction.reason,
 			released, announced, wasLive, alreadyGone: true,
 			revived: revivedDirs > 0 || revivedCache, revivedDirs, revivedCache,
 		}
@@ -442,6 +470,7 @@ async function destroySession(ctx, sessionId) {
 	let removedDirs = 0
 	for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++
 	const removedCache = await removeIfPresent(cachePath)
+	const removedSnapshots = await removeIfPresent(snapshotDir)
 
 	// The eviction above fires `session/disposed`, and the projection-cache
 	// service answers it with an ASYNCHRONOUS flush: measured on the real
@@ -467,7 +496,7 @@ async function destroySession(ctx, sessionId) {
 	const announced = announceRemoval(ctx, sessionId)
 
 	return {
-		sessionId, removedDirs, removedCache,
+		sessionId, removedDirs, removedCache, removedSnapshots,
 		evicted: eviction.evicted, eviction: eviction.reason, flushed: eviction.flushed === true,
 		released, announced, wasLive, alreadyGone: false,
 		revived: revivedDirs > 0 || revivedCache, revivedDirs, revivedCache,
@@ -1187,6 +1216,22 @@ async function runAction(ctx, action, body) {
 			const state = await readState()
 			return { purged: await cleanTrash(ctx, state.settings.autoCleanDays) }
 		}
+		case 'listOrphans': {
+			const orphans = await listOrphanedSubagents(ctx)
+			return { orphans: orphans.map((h) => ({
+				sessionId: h.id,
+				parentSession: h.parentSession,
+				createdAt: h.createdAt,
+				cwd: typeof h.cwd === 'string' ? h.cwd : undefined,
+			})) }
+		}
+		case 'sweepOrphans': {
+			if (body?.dryRun === true) {
+				const orphans = await listOrphanedSubagents(ctx)
+				return { dryRun: true, count: orphans.length, orphans: orphans.map((h) => h.id) }
+			}
+			return sweepOrphans(ctx)
+		}
 		default: {
 			throw badRequest(`未知的 action：${action}`)
 		}
@@ -1286,6 +1331,78 @@ async function listSessionsForUi(ctx) {
 	}
 	rows.sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
 	return rows
+}
+
+/**
+ * List every stored subagent session whose parent is gone.
+ *
+ * The 2026-10 audit found 11 of these on the real machine: children whose
+ * parents were deleted by builds before the cascade existed (or whose parent
+ * died some other way). They never render in the sidebar, so nothing in the UI
+ * can ever reclaim them — this list is the only view that sees them. It drives
+ * the `sweepOrphans` action.
+ *
+ * Uses the same orphan test as `listSessionsForUi` (parent not in the stored
+ * id set), so the two can never disagree about what counts.
+ *
+ * @param ctx - the plugin context.
+ * @returns the orphaned child headers, oldest first.
+ */
+async function listOrphanedSubagents(ctx) {
+	let snapshots = []
+	try {
+		const listed = await ctx.get('sessionPersistence')?.list?.()
+		if (Array.isArray(listed)) snapshots = listed
+	} catch {
+		// A storage fault reads as no orphans: the sweep must never guess.
+		return []
+	}
+	const stored = new Set()
+	for (const snapshot of snapshots) {
+		const header = snapshot?.header ?? snapshot
+		if (typeof header?.id === 'string') stored.add(header.id)
+	}
+	const orphans = []
+	for (const snapshot of snapshots) {
+		const header = snapshot?.header ?? snapshot
+		if (header?.origin !== 'subagent') continue
+		if (typeof header.parentSession !== 'string') continue
+		if (stored.has(header.parentSession)) continue
+		orphans.push(header)
+	}
+	orphans.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+	return orphans
+}
+
+/**
+ * Destroy every stored subagent session whose parent is gone.
+ *
+ * The child sessions are destroyed with the same engine as a row delete
+ * (evict, files, re-check, registry), so a swept child leaves exactly as
+ * little behind as one deleted through the menu. A child that turns out to be
+ * running is skipped with its reason recorded — `rm`-ing the log of a running
+ * agent tears its writes; it can be swept again once idle.
+ *
+ * @param ctx - the plugin context.
+ * @returns per-session outcomes plus how many were actually removed.
+ */
+async function sweepOrphans(ctx) {
+	const outcomes = []
+	for (const header of await listOrphanedSubagents(ctx)) {
+		try {
+			const result = await destroySession(ctx, header.id)
+			outcomes.push({ sessionId: header.id, ...result })
+		} catch (error) {
+			outcomes.push({
+				sessionId: header.id,
+				removedDirs: 0,
+				removed: false,
+				reason: String(error?.message ?? error),
+			})
+		}
+	}
+	const swept = outcomes.filter((o) => (o.removedDirs ?? 0) > 0 || o.removedCache === true || o.removedSnapshots === true).length
+	return { swept, outcomes }
 }
 
 /**

@@ -3,8 +3,9 @@
 一个 DeepSeek Harness（DSH）插件：**永久删除会话**。
 
 - 会话行 → 菜单最下方（`order: 500`，在官方 `archive` 400 之后）新增「删除会话」
-- 点击后弹出二次确认弹窗，确认后日志目录与投影缓存被**就地销毁**
+- 点击后弹出二次确认弹窗，确认后日志目录、投影缓存与回退快照被**就地销毁**
 - 删除父会话时，其子代理子会话被**级联**一起销毁（仍在运行的子会话被跳过，稍后可单独删）
+- 删除范围于 2026-10-25 扩到第三个产物：dsh-rewind-plugin 的回退快照（见「快照删除的契约依据」）
 
 删除是**不可恢复的**：`rm -rf`，字节直接消失。确认弹窗的文案就是这么写的（「将被彻底清除，无法恢
 复」）——这句话在过去几个版本里曾经与行为不一致（那时是移进回收站），现在一致了。
@@ -28,12 +29,21 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 
 ## 删除到底动了什么
 
-`destroySession()` 把两个物理产物**就地销毁**：
+`destroySession()` 把三个物理产物**就地销毁**：
 
 | 产物 | 路径 | 处置 |
 |---|---|---|
 | 会话目录 | `<DSH_HOME>\sessions\--<project-key>--\<encoded-id>\` | `rm -rf` |
 | 投影缓存 | `<DSH_HOME>\storages\session_projcache\sessions\<id>.json` | `rm` |
+| 回退快照 | `<DSH_HOME>\rewind-snapshots\<id>\` | `rm -rf`（仅当存在） |
+
+第三个来自 **dsh-rewind-plugin**（对话回退插件）：它在「回退对话和文件」时把被改写的工作区文件
+备份成按会话一人一份的目录。它**不属于宿主**，但它的目录与会话同生共死——会话没了，快照就是
+打不开的纯占盘（实测曾积到 245 MB，其中 205 MB 属于已删会话）。删除因此连它一起清：目录名就是
+会话 id 经 rewind 插件自己的 `safeSessionId` 转义后的结果，而本插件的 `isSessionId` 只放行同一
+字符类，所以原名即目录名。快照的去重引用是**会话内相对**的（rewind 插件源码原话：没有跨会话
+悬空可言），整目录删除正是它自己 `clearSession` 的做法。没装 rewind 插件时目录不存在，
+`removeIfPresent` 如实返回 false，删除照常成功——**不按插件版本探测，只按存在性**。
 
 先定位（`findSessionDirs()` 扫过所有 project 目录，不硬编码 project key），再逐个
 `removeIfPresent()`（`rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 120 })`）。
@@ -41,6 +51,13 @@ DSH **没有任何删除会话的 API**。`sessionController`、`sessionPersiste
 同时释放注册表引用：`unarchiveSession` + `unpinSession` + 对每个工作区 `detachSession`。
 
 **不碰** `attachments\`（内容寻址、无引用计数、可能被别的会话共享）。
+
+### 为什么会「感觉没删干净」——以及它曾经是真的
+
+2026-10 的一个真实发现：用户觉得删除只是「让行不显示了」，查磁盘后发现**会话日志与缓存确实删
+干净了**（41 个目录与 41 个缓存一一对应，无孤儿），真正的泄漏在 `rewind-snapshots\`——245 MB
+里有 205 MB 属于 11 个早已删除的会话。这不是「隐藏代替删除」，是删除范围当时没盖住第三个产物；
+上表第三行就是修法。存量孤儿快照已按用户确认一次清掉（238 MB → 40 MB，只剩活会话的）。
 
 ### 删除后还要复查一次（缓存复活竞态）
 
@@ -172,10 +189,14 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 被跳过（`cascaded` 里记 `removed: false`，reason 是「仍在运行」）而不是被 `rm`——销毁运行中代理的
 日志会撕裂它的写入。父会话照常删除；子会话停下来之后可以单独再删。
 
-**子代理行在界面上仍然看不见。** 侧边栏不渲染子代理行，所以那些行在 UI 里根本无从清理。回退掉
-批量管理弹窗前，那里的列表走宿主 API，不受渲染过滤器约束，孤儿行还带「孤儿」徽章（判定键是宿主
-算出的 `orphan` 标志，**不是** `origin === 'subagent'`——父会话还在的子代理不是孤儿），所以能勾选
-清理。**那个入口现在没有了**，孤儿只能靠删除父会话时级联带走。
+**子代理行在界面上仍然看不见。** 侧边栏不渲染子代理行，所以那些行在 UI 里根本无从清理。历史上
+批量管理弹窗里的列表走宿主 API，孤儿行还带「孤儿」徽章，能勾选清理；那个入口回退之后，孤儿只剩
+删除父会话时的级联能带走。**2026-10-26 起另有一条兜底**：管理端点新增 `listOrphans`（列出父已
+不在的全部存盘子代理会话）与 `sweepOrphans`（把同一批孤儿用与行删除完全相同的引擎销毁，支持
+`dryRun: true` 预览）。判定与 `list` 的 `orphan` 字段同源（父 id 不在持久化 id 集合里，且只有
+`origin === 'subagent'` 且父 id 明确才算——父还在的子代理不是孤儿），两个视图永远不会对「什么
+算孤儿」产生分歧；存储读不出来时按「无孤儿」处理，故障不会变成误删。真实磁盘上积的 11 个孤儿
+（6 MB，前级联时代的遗留）已用同口径手工清掉。
 
 ### 三个曾经被写错、现已纠正的结论
 
@@ -212,9 +233,10 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
 
 ## 安全设计
 
-- **不可恢复，界面上唯一的安全网是确认弹窗**：删除 = `rm -rf` 会话目录 + `rm` 投影缓存。没有撤销，
-  没有回收站落点。行菜单上那一项在 `shell.overlay` 里打开一个确认弹窗（带会话标题），用户点「确认删
-  除」才会发出请求。因此**文案与行为必须一致**：弹窗写「将被彻底清除，无法恢复」，宿主就真的销毁。
+- **不可恢复，界面上唯一的安全网是确认弹窗**：删除 = `rm -rf` 会话目录 + `rm` 投影缓存 +
+  `rm -rf` 回退快照目录（若存在）。没有撤销，没有回收站落点。行菜单上那一项在 `shell.overlay`
+  里打开一个确认弹窗（带会话标题），用户点「确认删除」才会发出请求。因此**文案与行为必须一致**：
+  弹窗写「将被彻底清除，无法恢复」，宿主就真的销毁。
   历史上这两者曾经不一致（宿主移进回收站，文案说永久删除），现在这条由变红锚点
   「回退成先移进回收站」钉住。
 - **拒绝子代理会话**（含每个侧边对话 Side Chat 线程）：宿主端硬拒绝，返回 `409 subagent-session`
@@ -251,13 +273,16 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
   `emptyTrash` / `cleanTrash` / `trash`）现在也不再有写入者：删除不往回收站放东西了。保留它们是有意
   识的——用户抱怨的一直是界面不是 API，将来接回「可恢复」形态时这些端点直接可用。测试仍然覆盖它们
   （条目由测试自己按 `meta.json` 的形状造，不再靠删除顺带产生）。
+  2026-10-26 新增的 `listOrphans` / `sweepOrphans` 同属这组「有端点、无界面」的能力：界面当前
+  没有入口调用它们，用 `/api/dsh-purge.api` 直接 POST 可用（`sweepOrphans` 记得先带
+  `dryRun: true` 看一眼名单）。
 
 ## 结构
 
 ```
 package.json        清单：dsh.bundle.patch + dsh.client
 cordis.patch.yml    插入宿主行
-index.js            宿主半：永久删除引擎 + 级联清理（含运行闸）+ 复查 + /api 路由（1332 行）
+index.js            宿主半：永久删除引擎 + 级联清理（含运行闸）+ 复查 + /api 路由
 client.js           客户端半：一行菜单项 + 确认弹窗（869 行，plain JS，无构建步骤）
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
@@ -338,10 +363,10 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 
 ```powershell
 node test/guard-check.mjs                 # 自测护栏本身（含清扫的安全边界），21 项
-node test/host-selftest.mjs               # 假 DSH_HOME：永久删除、级联、级联运行闸、复查、幂等 reap，102 项
+node test/host-selftest.mjs               # 假 DSH_HOME：永久删除、级联、级联运行闸、复查、幂等 reap、快照、孤儿清扫，109 项
 node test/client-selftest.mjs             # 桩 React 驱动：菜单行与确认弹窗，40 项
 node test/path-resolution-check.mjs       # 对真实磁盘验证路径推导，10 项
-node test/e2e-real-home.mjs               # 对真实 home 跑真代码（销毁 + 断言回收站里没有它），23 项
+node test/e2e-real-home.mjs               # 对真实 home 跑真代码（销毁 + 断言回收站里没有它），24 项
 node test/service-contract-check.mjs      # 对 asar 里的真源校验契约，33 项
 node test/settle-check.mjs                # 删除后收尾逻辑的回归测试，16 项
 node test/catalog-refresh-check.mjs       # 目录并集机制与收尾契约，10 项
@@ -349,7 +374,24 @@ node test/host-catalog-union-check.mjs    # 宿主并集 + 驱逐顺序 + 缓存
 node test/delete-visibility-check.mjs     # 两个视图的可见性规则，14 项
 ```
 
-共 **306 项，全绿**（`run-all.mjs` 末行 `ALL GREEN`）。此前一直是红的 `path-resolution-check.mjs`
+## 快照删除的契约依据（对另一个插件的源码核实）
+
+「删除连 `rewind-snapshots\<id>\` 一起清」不是拍脑袋，是对 dsh-rewind-plugin 0.19.0 源码逐条
+核实过的：
+
+- 目录按会话一人一份：`SnapshotStore.sessionDir(sessionId)` = `join(root, safeSessionId(id))`，
+  `root` 默认 `<dsh-home>/rewind-snapshots`。
+- 整目录删除正是它自己的清理原语：`clearSession()` 对有内容的目录直接
+  `rm(sessionDir, { recursive: true, force: true })`。
+- 跨会话无共享：`pruneStale` 的注释写明「只删整会话目录（去重引用是会话内相对的，不会产生
+  跨会话悬空）」。
+- 它自带的自动清理默认**关闭**（`DEFAULT_CLEANUP_CONFIG = { enabled: false, maxAgeDays: 30 }`），
+  且只按「闲置天数」清，不会主动清孤儿——所以已删会话的快照会永远留着，除非删除方带走它。
+
+共 **316 项，全绿**（`run-all.mjs` 末行 `ALL GREEN`）。`service-contract-check` 里守
+`startSession` 契约的那条在 2026-10-25 曾因宿主更新（签名从 `startSession(workspaceId)` 变为
+`startSession(workspaceId, options)`、`reuseOrCreateBlank` 并入 `createNamed`）失配过一轮，
+正则已跟上新源码。此前一直是红的 `path-resolution-check.mjs`
 现在 10/10：那个红来自一份真人删除留下的孤儿缓存，用户同意清空回收站时一并删掉了它（见下节）。
 
 `service-contract-check.mjs` 通过 `test/read-shipped.mjs` **直接从 `app.asar`

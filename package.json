@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-purge",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "private": true,
-  "description": "Permanently delete DSH conversations from the session row menu, destroying their log directories and projection caches in place and cascading into their subagent children",
+  "description": "Permanently delete DSH conversations from the session row menu, destroying log directories, projection caches and rewind snapshots in place, cascading into subagent children, with an orphan sweep",
   "license": "MIT",
   "keywords": [
     "dsh",

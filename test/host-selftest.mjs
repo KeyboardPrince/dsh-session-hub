@@ -58,6 +58,13 @@ await mkdir(join(HOME, 'storages', 'session_projcache', 'sessions'), { recursive
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`), '{"version":7}')
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S2}.json`), '{"version":7}')
 await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${S3}.json`), '{"version":7}')
+// The rewind plugin's per-session snapshot dirs for S1 (deleted) and S4
+// (control): the delete must take S1's whole snapshot dir with it and leave
+// the control session's untouched.
+await mkdir(join(HOME, 'rewind-snapshots', S1, '1275'), { recursive: true })
+await writeFile(join(HOME, 'rewind-snapshots', S1, '1275', 'blob'), 'snap-one')
+await mkdir(join(HOME, 'rewind-snapshots', S4, '1275'), { recursive: true })
+await writeFile(join(HOME, 'rewind-snapshots', S4, '1275', 'blob'), 'snap-control')
 await writeFile(join(HOME, 'storages', 'workspace.json'), JSON.stringify({
 	unit: { name: 'workspace', version: 2 },
 	global: { initialized: true, workspaceIds: ['w1'], archivedSessionIds: [S1], pinnedSessionIds: [S2] },
@@ -283,6 +290,7 @@ const ok1 = await res.json()
 check('deletes a session', res.status === 200 && ok1.ok === true, JSON.stringify(ok1))
 check('removed the session directory', !existsSync(join(HOME, 'sessions', PROJECT_DIR, S1)))
 check('removed the projection cache', !existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S1}.json`)))
+check('REGRESSION: removed the rewind snapshot dir with it', !existsSync(join(HOME, 'rewind-snapshots', S1)))
 check('REGRESSION: the session was evicted from the live store',
 	ok1.evicted === true, JSON.stringify(ok1))
 check('REGRESSION: the store no longer holds it', sessionsStore.get(S1) === undefined)
@@ -399,6 +407,7 @@ check('...and the store no longer holds it', sessionsStore.get(S2) === undefined
 
 // 8. Unrelated paths survive.
 check('an unrelated file in the home still exists', existsSync(join(HOME, 'storages', 'workspace.json')))
+check('the control session\'s rewind snapshot dir survives', existsSync(join(HOME, 'rewind-snapshots', S4, '1275', 'blob')))
 
 // 9. The Host must tell the browser the session is gone. The Client drops a
 //    row in exactly one place — the `api-session/removed` relay — and the Host
@@ -473,6 +482,34 @@ check('a subagent whose parent still exists is NOT flagged',
 	rowsById[S6]?.orphan === false, JSON.stringify(rowsById[S6]))
 check('an ordinary session is never an orphan',
 	rowsById[S4]?.orphan === false, JSON.stringify(rowsById[S4]))
+
+// 11c-2. The orphan sweep. At this point the fixture holds exactly one orphan,
+//        S5 (parent MISSING_PARENT was never stored). The sweep must destroy
+//        S5 with the same engine as a row delete — log dir, cache, registry
+//        references — and must NOT touch S6, whose parent S4 is still stored.
+res = await api({ action: 'listOrphans' })
+const orphanList = await res.json()
+check('listOrphans reports exactly the stored orphans',
+	res.status === 200 && orphanList.orphans?.length === 1 && orphanList.orphans[0].sessionId === S5,
+	JSON.stringify(orphanList))
+res = await api({ action: 'sweepOrphans', dryRun: true })
+const dryRun = await res.json()
+check('a dry-run sweep counts without deleting',
+	dryRun.dryRun === true && dryRun.count === 1 && existsSync(join(HOME, 'sessions', PROJECT_DIR, S5)),
+	JSON.stringify(dryRun))
+res = await api({ action: 'sweepOrphans' })
+const swept = await res.json()
+check('the sweep removes the orphan',
+	res.status === 200 && swept.ok === true && swept.swept === 1
+	&& !existsSync(join(HOME, 'sessions', PROJECT_DIR, S5))
+	&& !existsSync(join(HOME, 'storages', 'session_projcache', 'sessions', `${S5}.json`)),
+	JSON.stringify(swept).slice(0, 200))
+check('the sweep leaves the healthy child alone',
+	existsSync(join(HOME, 'sessions', PROJECT_DIR, S6)), JSON.stringify(swept.outcomes))
+res = await api({ action: 'sweepOrphans' })
+const sweptAgain = await res.json()
+check('a second sweep is a no-op',
+	sweptAgain.swept === 0 && (sweptAgain.outcomes ?? []).length === 0, JSON.stringify(sweptAgain))
 
 // 11d. Annotations live in the plugin's own state file — never in a session log.
 res = await api({ action: 'annotate', sessionId: S2, tags: ['work', 'work', '  spike  '], note: 'look here', priority: 3 })

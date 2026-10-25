@@ -189,7 +189,7 @@ async function writeFileFake(p, data) {
 let onDelay = null
 const setTimeoutFake = (fn) => { const revive = onDelay; onDelay = null; if (revive !== null) revive(); fn(); return 0 }
 
-const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath',
+const names = ['dshHome', 'encodeSegment', 'isSessionId', 'sessionRoot', 'projectionCachePath', 'rewindSnapshotDir',
 	'trashRoot', 'stateDir', 'reapWindowMs', 'sleep', 'findSessionDirs', 'exists', 'removeIfPresent',
 	'movePath', 'readTrashManifest', 'listTrashEntries', 'statePath', 'emptyState', 'readState',
 	'writeState', 'annotationFor', 'sessionActivity', 'isLive', 'sessionHeader', 'refuseSubagent',
