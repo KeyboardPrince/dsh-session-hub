@@ -10,8 +10,10 @@
 # deleted when the investigation that spawned them ends (2026-10-22 removed 248
 # of them). New ones stay untracked so `git status` stays readable.
 *
-!dsh-purge/
-!dsh-purge/**
+!dsh-session-hub/
+!dsh-session-hub/**
+!projectless/
+!projectless/**
 !hardening/
 !hardening/**
 !session-management/
