@@ -89,6 +89,14 @@ globalThis.document = {
 }
 
 const effects = []
+/** The fake `workspaces` service the picker's inject reads. */
+let workspacesSnapshot = { items: [], phase: 'pending' }
+const fakeWorkspaces = {
+	list: {
+		subscribe: () => () => {},
+		getSnapshot: () => workspacesSnapshot,
+	},
+}
 const ctx = {
 	effect: (fn) => { const dispose = fn(); return typeof dispose === 'function' ? dispose : () => {} },
 	locale: { register: (ns, dicts) => { dictionaries.push([ns, dicts]); return () => {} } },
@@ -104,7 +112,7 @@ const ctx = {
 			return () => {}
 		},
 	},
-	get: () => undefined,
+	get: (name) => (name === 'workspaces' ? fakeWorkspaces : undefined),
 }
 
 plugin.apply(ctx)
@@ -372,6 +380,103 @@ function renderSettingsRow({ picker = null, api: apiStub } = {}) {
 	let escaped = false
 	try { await save.props.onClick() } catch { escaped = true }
 	check('a failing save does not throw out of the click handler', escaped === false)
+}
+
+// ---------------------------------------------------------------------------
+// Workspace pick menu (projectless entrance) — ticket 03
+// ---------------------------------------------------------------------------
+
+const pickerEntry = registrations.find((r) => r.owner === 'conversation.hero.workspace')
+check('registered exactly one hero.workspace menu',
+	registrations.filter((r) => r.owner === 'conversation.hero.workspace').length === 1)
+check('picker shadows the shipped occupant with priority -1', pickerEntry?.options?.priority === -1,
+	String(pickerEntry?.options?.priority))
+check('picker id is namespaced', pickerEntry?.options?.id === 'dsh-session-hub.picker',
+	String(pickerEntry?.options?.id))
+{
+	const injected = pickerEntry.options.inject()
+	check('picker injects the flow callbacks', typeof injected.onProjectless === 'function'
+		&& typeof injected.createAndPick === 'function', JSON.stringify(Object.keys(injected)))
+}
+{
+	// Closed: the hero owns the chip; this seat renders nothing.
+	const tree = pickerEntry.component({ open: false, t })
+	check('closed menu renders null', tree === null, String(tree))
+}
+{
+	// Open, ready list: workspace rows + 无工作区 + 添加工作区; the selected
+	// row carries the check; an untitled workspace falls back to the default.
+	workspacesSnapshot = { items: [{ workspaceId: 'w1', title: '项目A' }, { workspaceId: 'w2', title: '' }], phase: 'ready' }
+	const picked = []
+	const closed = []
+	const injected = pickerEntry.options.inject()
+	const tree = pickerEntry.component({
+		open: true,
+		selectedId: 'w1',
+		t,
+		onPick: (id) => picked.push(id),
+		onClose: () => closed.push(1),
+		...injected,
+	})
+	const items = walk(tree).filter((el) => el.type === 'button' && el.props?.role === 'menuitem')
+	check('menu renders four menuitem rows', items.length === 4, String(items.length))
+	const labels = items.map((el) => el.props?.children
+		?.filter?.((child) => child?.props?.className === 'dshsessionhub-menu-label')?.[0]?.props?.children)
+	check('workspace rows read their titles with a default fallback',
+		labels[0] === '项目A' && labels[1] === '工作区', JSON.stringify(labels))
+	check('the projectless row is present', labels[2] === '无工作区', JSON.stringify(labels))
+	check('the add row is present', labels[3] === '添加工作区…', JSON.stringify(labels))
+	const checks = walk(tree).filter((el) => el.props?.className === 'dshsessionhub-menu-check')
+	check('exactly the selected row carries the check', checks.length === 1, String(checks.length))
+	items[0].props.onClick()
+	check('a workspace row delegates the ORIGINAL id to onPick', JSON.stringify(picked) === '["w1"]',
+		JSON.stringify(picked))
+	check('and closes the menu', closed.length === 1, String(closed.length))
+}
+{
+	// The fuse: without a usable onPick, workspace rows disable themselves and
+	// say so, while the projectless/add rows keep their own wiring.
+	const injected = pickerEntry.options.inject()
+	const tree = pickerEntry.component({
+		open: true,
+		selectedId: 'w1',
+		t,
+		onPick: undefined,
+		workspaces: { list: { getSnapshot: () => ({ items: [{ workspaceId: 'w1', title: '项目A' }], phase: 'ready' }) } },
+		...injected,
+	})
+	const items = walk(tree).filter((el) => el.type === 'button' && el.props?.role === 'menuitem')
+	check('degraded: workspace rows are disabled and labelled',
+		items[0]?.props?.disabled === true && items[0]?.props?.title === '菜单已降级：工作区切换暂不可用',
+		JSON.stringify(items[0]?.props))
+	check('degraded: the flow rows keep their own wiring', items[1]?.props?.title !== undefined,
+		JSON.stringify(items[1]?.props))
+}
+{
+	// The add row: pick + create + delegate, then close.
+	let createdWith
+	const picked = []
+	const closed = []
+	const injected = pickerEntry.options.inject()
+	const tree = pickerEntry.component({
+		open: true,
+		selectedId: undefined,
+		t,
+		onPick: (id) => picked.push(id),
+		onClose: () => closed.push(1),
+		...injected,
+		// AFTER the spread: this test needs an empty list so the add row is
+		// items[1], regardless of what the shared fake snapshot holds.
+		workspaces: { list: { getSnapshot: () => ({ items: [], phase: 'ready' }) } },
+		createAndPick: async () => { createdWith = 'called'; return 'w9' },
+	})
+	const items = walk(tree).filter((el) => el.type === 'button' && el.props?.role === 'menuitem')
+	// Empty list → two rows: [无工作区, 添加工作区].
+	items[1].props.onClick()
+	for (let i = 0; i < 4; i++) await new Promise((resolve2) => setTimeout(resolve2, 0))
+	check('add row creates a workspace then delegates to onPick',
+		createdWith === 'called' && JSON.stringify(picked) === '["w9"]', JSON.stringify(picked))
+	check('and closes the menu', closed.length === 1, String(closed.length))
 }
 
 // ---------------------------------------------------------------------------

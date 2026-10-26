@@ -107,6 +107,40 @@ window.__ModuleLoader__.load({
 			])
 		}
 
+		/** Folder glyph for workspace rows. */
+		function FolderIcon() {
+			return icon16([
+				h('path', {
+					key: 0,
+					d: 'M1.5 4.2c0-.55.45-1 1-1h3.1c.3 0 .58.13.77.36l1 1.24h4.63c.55 0 1 .45 1 1v6c0 .55-.45 1-1 1h-9.5c-.55 0-1-.45-1-1V4.2z',
+					stroke: 'currentColor',
+				}),
+			])
+		}
+
+		/** Plus glyph for the add-workspace row. */
+		function PlusIcon() {
+			return icon16([
+				h('path', { key: 0, d: 'M8 3v10', stroke: 'currentColor' }),
+				h('path', { key: 1, d: 'M3 8h10', stroke: 'currentColor' }),
+			])
+		}
+
+		/** Slashed-circle glyph: a workspace-less session. */
+		function NoWorkspaceIcon() {
+			return icon16([
+				h('path', { key: 0, d: 'M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13z', stroke: 'currentColor' }),
+				h('path', { key: 1, d: 'M3.6 12.4l8.8-8.8', stroke: 'currentColor' }),
+			])
+		}
+
+		/** Check glyph for the selected workspace row. */
+		function CheckIcon() {
+			return icon16([
+				h('path', { key: 0, d: 'M3 8.5l3.2 3.2L13 5', stroke: 'currentColor' }),
+			])
+		}
+
 		// ---------------------------------------------------------------------
 		// Menu row primitives
 		// ---------------------------------------------------------------------
@@ -612,6 +646,30 @@ window.__ModuleLoader__.load({
 .dshsessionhub-settings-input::placeholder {
   color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
 }
+.dshsessionhub-menu {
+  box-sizing: border-box; position: fixed; z-index: 1000;
+  display: flex; flex-direction: column; min-width: 0; padding: 4px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-surface-primary, var(--dsw-alias-bg-primary, #1a1a1a));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  max-height: 60vh; overflow-y: auto;
+}
+.dshsessionhub-menu-item {
+  box-sizing: border-box; display: flex; align-items: center; gap: 8px;
+  width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
+  cursor: pointer; background: transparent; text-align: left;
+  font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary);
+}
+.dshsessionhub-menu-item:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dshsessionhub-menu-item:disabled { cursor: not-allowed; opacity: 0.4; }
+.dshsessionhub-menu-icon { display: inline-flex; flex: none; color: var(--dsw-alias-label-secondary); }
+.dshsessionhub-menu-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dshsessionhub-menu-check { display: inline-flex; flex: none; color: var(--dsw-alias-state-success-primary, var(--dsw-alias-label-primary)); }
+.dshsessionhub-menu-separator { height: 0.5px; margin: 4px 6px; background: var(--dsw-alias-border-l3); flex: none; }
+.dshsessionhub-menu-status {
+  margin: 4px 6px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary);
+}
 `
 
 		/** Dictionary for both shipped locales. */
@@ -637,6 +695,19 @@ window.__ModuleLoader__.load({
 				'projectless.saved': '已保存',
 				'projectless.off': '未设置（功能关闭）',
 				'projectless.pickUnavailable': '此环境没有目录选择器，请直接输入路径',
+				'picker.loading': '工作区列表加载中…',
+				'picker.empty': '还没有工作区',
+				'picker.add': '添加工作区…',
+				'picker.projectless': '无工作区',
+				'picker.projectlessBusy': '正在创建会话…',
+				'picker.projectlessOff': '先在设置里配置默认存储路径',
+				'picker.defaultName': '工作区',
+				'picker.failedPrefix': '失败：',
+				'picker.degraded': '菜单已降级：工作区切换暂不可用',
+				'picker.needRoot': '先在设置里配置无项目默认存储路径。',
+				'picker.createFailed': '会话创建失败。',
+				'picker.pickUnavailable': '此环境没有目录选择器。',
+				'picker.workspaceCreateFailed': '工作区创建失败。',
 			},
 			en: {
 				'menu.deleteSession': 'Delete session',
@@ -659,6 +730,19 @@ window.__ModuleLoader__.load({
 				'projectless.saved': 'Saved',
 				'projectless.off': 'Not set (feature off)',
 				'projectless.pickUnavailable': 'No directory picker in this environment; type the path instead',
+				'picker.loading': 'Loading workspaces…',
+				'picker.empty': 'No workspaces yet',
+				'picker.add': 'Add workspace…',
+				'picker.projectless': 'No workspace',
+				'picker.projectlessBusy': 'Creating session…',
+				'picker.projectlessOff': 'Configure the default storage path in Settings first',
+				'picker.defaultName': 'Workspace',
+				'picker.failedPrefix': 'Failed: ',
+				'picker.degraded': 'Menu degraded: workspace switching is unavailable',
+				'picker.needRoot': 'Configure the projectless storage path in Settings first.',
+				'picker.createFailed': 'Session creation failed.',
+				'picker.pickUnavailable': 'No directory picker in this environment.',
+				'picker.workspaceCreateFailed': 'Workspace creation failed.',
 			},
 		}
 
@@ -974,6 +1058,194 @@ window.__ModuleLoader__.load({
 			)
 		}
 
+		/** The local calendar date as `YYYY-MM-DD` (mirrors the Host half). */
+		function localDateString(now = new Date()) {
+			const month = String(now.getMonth() + 1).padStart(2, '0')
+			const day = String(now.getDate()).padStart(2, '0')
+			return `${now.getFullYear()}-${month}-${day}`
+		}
+
+		/**
+		 * Start one projectless session.
+		 *
+		 * Creates (or reuses — the Host's create reuses a same-cwd blank) the
+		 * day's blank stub bound to `<root>/<date>` and opens it. The first-send
+		 * interception lives in the composer seat; this only gets the user into
+		 * a typeable, workspace-less blank page.
+		 *
+		 * @param ctx - the Client plugin context.
+		 * @returns the stub's session id.
+		 * @throws with a user-facing message when the feature is off or the
+		 *   creation fails.
+		 */
+		async function startProjectlessSession(ctx) {
+			const { settings } = await postApi({ action: 'settings' })
+			const root = typeof settings?.projectlessRoot === 'string' ? settings.projectlessRoot : ''
+			if (root === '') throw new Error('先在设置里配置无项目默认存储路径。')
+			const cwd = `${root.replace(/[\\/]+$/, '')}\\${localDateString()}`
+			const created = await ctx.get('sessions')?.create?.({ cwd })
+			const sessionId = created?.sessionId ?? created?.id
+			if (typeof sessionId !== 'string' || sessionId === '') throw new Error('会话创建失败。')
+			await ctx.get('uiWorkspace')?.openSession?.(sessionId)
+			return sessionId
+		}
+
+		/**
+		 * The workspace pick menu, re-owned.
+		 *
+		 * The hero keeps rendering its own chip and passes this seat only the
+		 * OPEN menu (`{open, anchorRef, selectedId, onPick, onClose}`), so the
+		 * takeover is narrower than it looks: workspace rows delegate to the
+		 * handed-in `onPick` unchanged, add-workspace goes through the official
+		 * remotes (`directoryPicker.pick` + `workspaces.create`), and the new
+		 * 【无工作区】 row starts the projectless flow. No function
+		 * fingerprints, no core overwrites — and if the owner's prop shape ever
+		 * changes, the workspace rows stop delegating while the projectless row
+		 * keeps working (the fuse).
+		 *
+		 * @param props.open - whether the hero wants the menu visible.
+		 * @param props.anchorRef - the chip element, for positioning.
+		 * @param props.selectedId - the currently attached workspace id.
+		 * @param props.onPick - the owner's own pick callback.
+		 * @param props.onClose - the owner's close callback.
+		 * @param props.t - the locale translator.
+		 * @param props.workspaces - the `workspaces` service (may be absent).
+		 * @param props.api - the management POST helper.
+		 * @param props.onProjectless - starts the projectless flow.
+		 * @param props.createAndPick - creates a workspace from a picked folder.
+		 * @returns the menu, or null when closed.
+		 */
+		function ProjectlessWorkspaceMenu(props) {
+			const { open, anchorRef, selectedId, onPick, onClose, t, workspaces, api, onProjectless, createAndPick } = props
+			const list = workspaces?.list
+			const snapshot = useSyncExternalStore(
+				(callback) => list?.subscribe?.(callback) ?? (() => {}),
+				() => list?.getSnapshot?.() ?? { items: [], phase: 'pending' },
+			)
+			const [status, setStatus] = useState('')
+			const [busy, setBusy] = useState(false)
+			const [rootConfigured, setRootConfigured] = useState(false)
+
+			useLayoutEffect(() => {
+				if (open !== true) return undefined
+				let alive = true
+				api({ action: 'settings' }).then((payload) => {
+					if (!alive) return
+					setRootConfigured(typeof payload?.settings?.projectlessRoot === 'string'
+						&& payload.settings.projectlessRoot !== '')
+				}).catch(() => { /* the row still renders; the row itself reports faults */ })
+				return () => { alive = false }
+			}, [open, api])
+
+			useLayoutEffect(() => {
+				if (open !== true) return undefined
+				const onKey = (event) => {
+					if (event.key === 'Escape') onClose?.()
+				}
+				const onDown = (event) => {
+					const anchor = anchorRef?.current
+					if (anchor?.contains?.(event.target) === true) return
+					const panel = document.querySelector('[data-dshsessionhub-menu]')
+					if (panel?.contains?.(event.target) === true) return
+					onClose?.()
+				}
+				document.addEventListener('keydown', onKey)
+				document.addEventListener('pointerdown', onDown, true)
+				return () => {
+					document.removeEventListener('keydown', onKey)
+					document.removeEventListener('pointerdown', onDown, true)
+				}
+			}, [open, onClose, anchorRef])
+
+			if (open !== true) return null
+
+			// The fuse: a workspace row needs the owner's pick callback. If a
+			// future host changes the prop shape, those rows disable themselves
+			// while the projectless and add rows — which use only official
+			// remotes — keep working.
+			const safePick = typeof onPick === 'function'
+			const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+			const pending = snapshot?.phase !== 'ready'
+			const rect = anchorRef?.current?.getBoundingClientRect?.() ?? null
+			const style = {
+				position: 'fixed',
+				left: rect?.left ?? 24,
+				top: (rect?.bottom ?? 24) + 4,
+				minWidth: Math.max(rect?.width ?? 0, 220),
+			}
+
+			const run = async (action) => {
+				if (busy) return
+				setBusy(true)
+				setStatus('')
+				try {
+					const picked = await action()
+					if (picked === false) return
+					if (typeof picked === 'string' && safePick) onPick(picked)
+					onClose?.()
+				} catch (reason) {
+					setStatus(`${t('picker.failedPrefix')}${String(reason?.message ?? reason)}`)
+				} finally {
+					setBusy(false)
+				}
+			}
+
+			return h('div', {
+				className: 'dshsessionhub-menu',
+				style,
+				role: 'menu',
+				'data-dshsessionhub-menu': '',
+			},
+				pending && h('div', { className: 'dshsessionhub-menu-status', role: 'status' }, t('picker.loading')),
+				!pending && items.length === 0 && h('div', { className: 'dshsessionhub-menu-status' }, t('picker.empty')),
+				items.map((workspace) => h('button', {
+					key: workspace.workspaceId,
+					className: 'dshsessionhub-menu-item',
+					role: 'menuitem',
+					type: 'button',
+					disabled: busy || !safePick,
+					title: safePick ? undefined : t('picker.degraded'),
+					onClick: () => {
+						if (!safePick) return
+						onPick(workspace.workspaceId)
+						onClose?.()
+					},
+				},
+					h('span', { className: 'dshsessionhub-menu-icon' }, FolderIcon()),
+					h('span', { className: 'dshsessionhub-menu-label' },
+						typeof workspace.title === 'string' && workspace.title !== ''
+							? workspace.title
+							: t('picker.defaultName')),
+					workspace.workspaceId === selectedId && h('span', { className: 'dshsessionhub-menu-check' }, CheckIcon()),
+				)),
+				h('div', { className: 'dshsessionhub-menu-separator', role: 'separator' }),
+				h('button', {
+					className: 'dshsessionhub-menu-item',
+					role: 'menuitem',
+					type: 'button',
+					disabled: busy || rootConfigured !== true,
+					title: rootConfigured === true ? undefined : t('picker.projectlessOff'),
+					onClick: () => { void run(() => onProjectless()) },
+				},
+					h('span', { className: 'dshsessionhub-menu-icon' }, NoWorkspaceIcon()),
+					h('span', { className: 'dshsessionhub-menu-label' },
+						busy ? t('picker.projectlessBusy') : t('picker.projectless')),
+				),
+				h('div', { className: 'dshsessionhub-menu-separator', role: 'separator' }),
+				h('button', {
+					className: 'dshsessionhub-menu-item',
+					role: 'menuitem',
+					type: 'button',
+					disabled: busy || typeof createAndPick !== 'function',
+					onClick: () => { void run(() => createAndPick()) },
+				},
+					h('span', { className: 'dshsessionhub-menu-icon' }, PlusIcon()),
+					h('span', { className: 'dshsessionhub-menu-label' }, t('picker.add')),
+				),
+				status !== '' && h('div', { className: 'dshsessionhub-menu-status dshsessionhub-error' }, status),
+			)
+		}
+
 		return {
 			inject: ['slots', 'locale'],
 
@@ -1044,6 +1316,34 @@ window.__ModuleLoader__.load({
 					locale: NS,
 					inject: () => ({ api: postApi, picker: directoryPickerPick }),
 				}, ProjectlessSettingsRow))
+
+				// The workspace pick menu: re-owned so the native menu gains a
+				// 【无工作区】 row. `priority: -1` shadows the shipped occupant
+				// (the upstream plugin's proven precedent for this exact seat).
+				const workspacesService = ctx.get('workspaces')
+				const remote = ctx.remote ?? ctx.get('remote') ?? null
+				const directoryPicker = remote?.directoryPicker ?? null
+				ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({
+					name: 'conversation.hero.workspace',
+					id: 'dsh-session-hub.picker',
+					priority: -1,
+					locale: NS,
+					inject: () => ({
+						workspaces: workspacesService,
+						api: postApi,
+						onProjectless: () => startProjectlessSession(ctx),
+						createAndPick: async () => {
+							const pick = directoryPicker?.pick
+							if (typeof pick !== 'function') throw new Error('此环境没有目录选择器。')
+							const path = await pick()
+							if (typeof path !== 'string' || path === '') return false
+							const created = await remote?.workspaces?.create?.({ path })
+							const workspaceId = created?.workspaceId
+							if (typeof workspaceId !== 'string') throw new Error('工作区创建失败。')
+							return workspaceId
+						},
+					}),
+				}, ProjectlessWorkspaceMenu))
 			},
 		}
 	},
