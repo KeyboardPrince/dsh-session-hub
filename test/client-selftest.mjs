@@ -304,6 +304,77 @@ check('the notice can be dismissed',
 noticeStore.set(null)
 
 // ---------------------------------------------------------------------------
+// General-settings row (projectless root) — ticket 02
+// ---------------------------------------------------------------------------
+
+const settingsEntry = registrations.find((r) => r.owner === 'settings.general.item')
+check('registered exactly one settings.general.item row',
+	registrations.filter((r) => r.owner === 'settings.general.item').length === 1)
+check('settings row id is namespaced', settingsEntry?.options?.id === 'dsh-session-hub.projectless',
+	String(settingsEntry?.options?.id))
+check('settings row declares the locale namespace', settingsEntry?.options?.locale === 'dshPurge',
+	String(settingsEntry?.options?.locale))
+
+/** Render the settings row with stubbed capabilities. */
+function renderSettingsRow({ picker = null, api: apiStub } = {}) {
+	const injected = settingsEntry.options.inject()
+	const calls = []
+	const api = apiStub ?? (async (body) => {
+		calls.push(body)
+		return { ok: true, settings: { projectlessRoot: '' } }
+	})
+	const tree = settingsEntry.component({ t, api, picker })
+	return { tree, calls, api }
+}
+
+{
+	const { tree } = renderSettingsRow()
+	const host = walk(tree)
+	check('settings row renders a title and a description',
+		host.some((el) => el.props?.className === 'dshsessionhub-settings-title' && el.props?.children === '无项目会话')
+		&& host.some((el) => el.props?.className === 'dshsessionhub-settings-desc'
+			&& String(el.props?.children).includes('留空＝功能关闭')),
+		JSON.stringify(host.map((el) => el.props?.className)))
+	const input = host.find((el) => el.type === 'input')
+	check('settings input shows the off placeholder', input?.props?.placeholder === '未设置（功能关闭）',
+		String(input?.props?.placeholder))
+	const buttons = host.filter((el) => el.type === 'button')
+	const browse = buttons.find((el) => el.props?.children === '浏览…')
+	check('browse button is disabled without a picker', browse?.props?.disabled === true)
+	check('save button is present', buttons.some((el) => el.props?.children === '保存'))
+}
+{
+	// With a picker the browse button enables; saving posts the settings body.
+	let posted
+	const { tree } = renderSettingsRow({
+		picker: async () => 'C:\\picked\\dir',
+		api: async (body) => {
+			posted = body
+			return { ok: true, settings: { projectlessRoot: body.projectlessRoot } }
+		},
+	})
+	const buttons = walk(tree).filter((el) => el.type === 'button')
+	const browse = buttons.find((el) => el.props?.children === '浏览…')
+	check('browse button enables with a picker', browse?.props?.disabled === false)
+	const save = buttons.find((el) => el.props?.children === '保存')
+	// The stub's useState always returns the initial draft (''); this asserts
+	// the wiring, not the draft roundtrip (which the host selftest covers).
+	await save.props.onClick()
+	check('save posts the settings action with a string root',
+		posted?.action === 'settings' && typeof posted?.projectlessRoot === 'string', JSON.stringify(posted))
+}
+{
+	// A rejecting api must not escape the click handler.
+	const { tree } = renderSettingsRow({
+		api: async () => { throw new Error('boom') },
+	})
+	const save = walk(tree).filter((el) => el.type === 'button').find((el) => el.props?.children === '保存')
+	let escaped = false
+	try { await save.props.onClick() } catch { escaped = true }
+	check('a failing save does not throw out of the click handler', escaped === false)
+}
+
+// ---------------------------------------------------------------------------
 
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

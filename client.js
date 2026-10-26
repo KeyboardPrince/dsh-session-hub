@@ -36,6 +36,8 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-session-hub.delete'
+		/** Host management route: the closed action set behind the settings UI. */
+		const API_ROUTE = 'api/dsh-session-hub.api'
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -584,6 +586,32 @@ window.__ModuleLoader__.load({
   color: var(--dshsessionhub-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
 }
+.dshsessionhub-settings {
+  display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 0;
+}
+.dshsessionhub-settings-title {
+  font-size: 14px; line-height: 20px; color: var(--dsw-alias-label-primary);
+}
+.dshsessionhub-settings-desc {
+  font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary);
+}
+.dshsessionhub-settings-controls {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+.dshsessionhub-settings-input {
+  box-sizing: border-box; flex: 1; min-width: 0; height: 36px; padding: 0 10px;
+  border: 0.5px solid var(--dsw-alias-border-l3);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: transparent; color: var(--dsw-alias-label-primary);
+  font-size: 13px; line-height: 20px;
+}
+.dshsessionhub-settings-input:focus {
+  outline: none;
+  border-color: var(--dsw-alias-border-l5, var(--dsw-alias-border-l3));
+}
+.dshsessionhub-settings-input::placeholder {
+  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
+}
 `
 
 		/** Dictionary for both shipped locales. */
@@ -601,6 +629,14 @@ window.__ModuleLoader__.load({
 				'notice.action': '知道了',
 				'cancel': '取消',
 				'close': '关闭',
+				'projectless.title': '无项目会话',
+				'projectless.desc': '为没有工作区的会话指定默认存储路径；发送第一句话时会在其中按「日期/会话名」自动建立目录。留空＝功能关闭。',
+				'projectless.browse': '浏览…',
+				'projectless.save': '保存',
+				'projectless.saving': '保存中…',
+				'projectless.saved': '已保存',
+				'projectless.off': '未设置（功能关闭）',
+				'projectless.pickUnavailable': '此环境没有目录选择器，请直接输入路径',
 			},
 			en: {
 				'menu.deleteSession': 'Delete session',
@@ -615,6 +651,14 @@ window.__ModuleLoader__.load({
 				'notice.action': 'Got it',
 				'cancel': 'Cancel',
 				'close': 'Close',
+				'projectless.title': 'Projectless sessions',
+				'projectless.desc': 'Pick a default storage path for workspace-less sessions; the first send creates "<date>/<topic>" inside it. Empty = the feature is off.',
+				'projectless.browse': 'Browse…',
+				'projectless.save': 'Save',
+				'projectless.saving': 'Saving…',
+				'projectless.saved': 'Saved',
+				'projectless.off': 'Not set (feature off)',
+				'projectless.pickUnavailable': 'No directory picker in this environment; type the path instead',
 			},
 		}
 
@@ -808,6 +852,128 @@ window.__ModuleLoader__.load({
 			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 
+		/**
+		 * POST one management body to the multiplexed management route. Same
+		 * Connection fence as `requestPurge`, same document-relative base.
+		 *
+		 * @param body - the action name and its validated fields.
+		 * @returns the Host's `{ok: true, ...}` payload.
+		 * @throws with the Host's own message on refusal.
+		 */
+		async function postApi(body) {
+			let response
+			try {
+				response = await fetch(API_ROUTE, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify(body),
+				})
+			} catch (reason) {
+				throw new Error('无法连接到 Harness 主进程：' + String(reason?.message ?? reason))
+			}
+			let payload = null
+			try {
+				payload = await response.json()
+			} catch {
+				// Fall through to the status-based message below.
+			}
+			if (payload !== null && payload.ok === true) return payload
+			const message = typeof payload?.message === 'string' && payload.message !== ''
+				? payload.message
+				: `请求失败（HTTP ${response.status}）`
+			throw new Error(message)
+		}
+
+		/**
+		 * The General-settings row: the projectless root (empty = feature off).
+		 *
+		 * A plain controlled input plus the harness directory picker, saved
+		 * through the management route. The picker is optional: where the
+		 * remote namespace is not composed, the browse button disables itself
+		 * and the input still works — a missing capability must not take the
+		 * whole setting down.
+		 *
+		 * @param props.t - the locale translator for this namespace.
+		 * @param props.api - the management POST helper.
+		 * @param props.picker - `() => Promise<string|null>` or null.
+		 * @returns the row.
+		 */
+		function ProjectlessSettingsRow({ t, api, picker }) {
+			const [draft, setDraft] = useState('')
+			const [loaded, setLoaded] = useState(false)
+			const [saving, setSaving] = useState(false)
+			const [notice, setNotice] = useState('')
+			const [error, setError] = useState('')
+
+			useLayoutEffect(() => {
+				let alive = true
+				api({ action: 'settings' }).then((payload) => {
+					if (!alive) return
+					const root = payload?.settings?.projectlessRoot
+					if (typeof root === 'string') setDraft(root)
+					setLoaded(true)
+				}).catch((reason) => {
+					if (!alive) return
+					setError(String(reason?.message ?? reason))
+					setLoaded(true)
+				})
+				return () => { alive = false }
+			}, [api])
+
+			const save = async () => {
+				setSaving(true)
+				setNotice('')
+				setError('')
+				try {
+					const payload = await api({ action: 'settings', projectlessRoot: draft.trim() })
+					if (typeof payload?.settings?.projectlessRoot === 'string') setDraft(payload.settings.projectlessRoot)
+					setNotice(t('projectless.saved'))
+				} catch (reason) {
+					setError(String(reason?.message ?? reason))
+				} finally {
+					setSaving(false)
+				}
+			}
+
+			const browse = async () => {
+				setNotice('')
+				setError('')
+				try {
+					const picked = await picker()
+					if (typeof picked === 'string' && picked !== '') setDraft(picked)
+				} catch (reason) {
+					setError(String(reason?.message ?? reason))
+				}
+			}
+
+			return h('div', { className: 'dshsessionhub-settings' },
+				h('div', { className: 'dshsessionhub-settings-title' }, t('projectless.title')),
+				h('div', { className: 'dshsessionhub-settings-desc' }, t('projectless.desc')),
+				h('div', { className: 'dshsessionhub-settings-controls' },
+					h('input', {
+						className: 'dshsessionhub-settings-input',
+						value: draft,
+						placeholder: t('projectless.off'),
+						spellCheck: false,
+						onChange: (event) => { setDraft(event.target.value); setNotice('') },
+					}),
+					h('button', {
+						className: 'dshsessionhub-button',
+						disabled: typeof picker !== 'function',
+						title: typeof picker === 'function' ? undefined : t('projectless.pickUnavailable'),
+						onClick: () => { void browse() },
+					}, t('projectless.browse')),
+					h('button', {
+						className: 'dshsessionhub-button',
+						disabled: saving || !loaded,
+						onClick: () => { void save() },
+					}, saving ? t('projectless.saving') : t('projectless.save')),
+				),
+				error !== '' && h('div', { className: 'dshsessionhub-error' }, error),
+				error === '' && notice !== '' && h('div', { className: 'dshsessionhub-status' }, notice),
+			)
+		}
+
 		return {
 			inject: ['slots', 'locale'],
 
@@ -863,6 +1029,21 @@ window.__ModuleLoader__.load({
 						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
 					}),
 				}, DeleteConfirmDialog))
+
+				// The General-settings row: the projectless root. The directory
+				// picker is a capability probe, not a requirement — where the
+				// remote namespace is not composed the row degrades to manual
+				// input instead of disappearing.
+				const directoryPickerPick = ctx.remote?.directoryPicker?.pick
+					?? ctx.get('remote')?.directoryPicker?.pick
+					?? null
+				ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+					name: 'settings.general.item',
+					id: 'dsh-session-hub.projectless',
+					order: 700,
+					locale: NS,
+					inject: () => ({ api: postApi, picker: directoryPickerPick }),
+				}, ProjectlessSettingsRow))
 			},
 		}
 	},
