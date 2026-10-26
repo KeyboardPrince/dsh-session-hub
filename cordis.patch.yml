@@ -1,4 +1,4 @@
 - insert:
-    - id: dsh-purge
-      name: '@local/dsh-purge'
+    - id: dsh-session-hub
+      name: '@local/dsh-session-hub'
       config: {}

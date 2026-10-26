@@ -26,14 +26,14 @@ const CACHE_DIR = join(HOME, 'storages', 'session_projcache', 'sessions')
 const WORKSPACE_JSON = join(HOME, 'storages', 'workspace.json')
 // The trash is a SIBLING of `sessions/`, so it is invisible to `census()` — and
 // therefore has to be tracked here explicitly or a run would leave bytes behind.
-const TRASH_DIR = join(HOME, '.dsh-purge-trash')
+const TRASH_DIR = join(HOME, '.dsh-session-hub-trash')
 // The plugin must place the trash beside `sessions/`, and a red-verification run
 // deliberately breaks that to confirm the suites notice. When it does, the
 // throwaway is swept into a trash root INSIDE `sessions/` instead — where the
 // cleanup guard below would not look. Track every place this run's invented id
 // could possibly land, not just the location a correct build uses, or a failing
 // mutation leaks a synthetic directory into the user's real home.
-const TRASH_DIRS = [TRASH_DIR, join(ROOT, '.dsh-purge-trash')]
+const TRASH_DIRS = [TRASH_DIR, join(ROOT, '.dsh-session-hub-trash')]
 
 // This test deliberately runs against the live home so it can prove no real
 // session changes; the guard documents that opt-in explicitly.
@@ -88,14 +88,14 @@ process.on('exit', () => {
 	try {
 		sweepSyntheticResidue(HOME, TRASH_DIRS)
 	} catch (reason) {
-		console.error('dsh-purge: synthetic residue sweep failed', reason)
+		console.error('dsh-session-hub: synthetic residue sweep failed', reason)
 	}
 })
 await mkdir(TARGET_DIR, { recursive: true })
-await writeFile(join(TARGET_DIR, 'session.v4.jsonl.zstd'), 'dsh-purge selftest payload')
+await writeFile(join(TARGET_DIR, 'session.v4.jsonl.zstd'), 'dsh-session-hub selftest payload')
 await writeFile(TARGET_CACHE, JSON.stringify({ version: 7, record: { identity: { formatVersion: 4 } } }))
 await mkdir(join(SNAPSHOT_DIR, '1275'), { recursive: true })
-await writeFile(join(SNAPSHOT_DIR, '1275', 'blob'), 'dsh-purge selftest snapshot')
+await writeFile(join(SNAPSHOT_DIR, '1275', 'blob'), 'dsh-session-hub selftest snapshot')
 
 check('throwaway session directory created', existsSync(TARGET_DIR))
 check('throwaway cache file created', existsSync(TARGET_CACHE))

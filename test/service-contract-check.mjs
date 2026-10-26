@@ -163,7 +163,7 @@ check('client uses the document-relative form of the same path',
 check('client fetches optional services defensively',
 	/ctx\.get\('sessions'\)/.test(client) && /ctx\.get\('uiWorkspace'\)/.test(client))
 check('client wraps the settle step so a failure cannot fail the deletion',
-	/console\.warn\('dsh-purge: post-delete refresh failed'/.test(client))
+	/console\.warn\('dsh-session-hub: post-delete refresh failed'/.test(client))
 
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

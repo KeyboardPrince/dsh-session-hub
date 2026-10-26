@@ -1,6 +1,6 @@
 # GLOSSARY
 
-dsh-purge 与 DSH 会话领域的用语。只收术语，不含实现细节。
+dsh-session-hub 与 DSH 会话领域的用语。只收术语，不含实现细节。
 
 ## 会话（Session）
 
@@ -20,7 +20,7 @@ DSH 中一次对话的持久化单位。拥有唯一 id、自带标题、归属�
 
 ## 回收站（Trash）—— 已停用，仅保留端点
 
-`<DSH_HOME>\.dsh-purge-trash\` 下的一个条目目录，装着被移出正常位置的**原始文件本身**：`session\`
+`<DSH_HOME>\.dsh-session-hub-trash\` 下的一个条目目录，装着被移出正常位置的**原始文件本身**：`session\`
 是被移走的会话日志目录，`projection.json` 是被移走的投影缓存，`meta.json` 记着它们的原始绝对路径。
 
 **回收站必须是 `sessions\` 的兄弟目录，不能是它的子目录。** 落到 `sessions\` 里的话，

@@ -12,11 +12,11 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 
 ## Current state in this repo
 
-The convention above is already in active use by the `dsh-purge` effort:
+The convention above is already in active use by the `dsh-session-hub` effort:
 
-- Map: `.scratch/dsh-purge/map.md` (Destination / Notes / Decisions so far / Not yet specified / Out of scope)
-- Tickets: `.scratch/dsh-purge/issues/01-…` through `10-…`, one file per research/grilling/task ticket
-- There is no `spec.md` in `.scratch/dsh-purge/`; the map's Destination section serves that role
+- Map: `.scratch/dsh-session-hub/map.md` (Destination / Notes / Decisions so far / Not yet specified / Out of scope)
+- Tickets: `.scratch/dsh-session-hub/issues/01-…` through `10-…`, one file per research/grilling/task ticket
+- There is no `spec.md` in `.scratch/dsh-session-hub/`; the map's Destination section serves that role
 
 ## When a skill says "publish to the issue tracker"
 

@@ -1,5 +1,5 @@
 /**
- * Offline test of dsh-purge's Host half against a synthetic fixture.
+ * Offline test of dsh-session-hub's Host half against a synthetic fixture.
  *
  * Builds a throwaway DSH_HOME that mimics the real layout, then exercises the
  * route handler through the plugin's own entry point. No real session is
@@ -10,7 +10,7 @@ import { existsSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 
-const root = join(tmpdir(), 'dsh-purge-selftest')
+const root = join(tmpdir(), 'dsh-session-hub-selftest')
 await rm(root, { recursive: true, force: true })
 
 const HOME = join(root, 'home')
@@ -75,7 +75,7 @@ await writeFile(join(HOME, 'storages', 'workspace.json'), JSON.stringify({
 process.env.DSH_HOME = HOME
 // Collapse the reaper's grace window from the production 300 ms to something a
 // suite can pay per delete; the late-flush simulation below lands inside it.
-process.env.DSH_PURGE_REAP_MS = '120'
+process.env.DSH_SESSION_HUB_REAP_MS = '120'
 
 const { apply } = await import('../index.js')
 
@@ -306,7 +306,7 @@ check('REGRESSION: the session was never archived (archiving RELOCATES the row)'
 //     goes. Before this, deleting a parent left each child's log and projection
 //     cache on disk forever — invisible, undeletable, and (measured on the real
 //     machine) 11 of 12 children were already orphaned that way.
-const TRASH = join(HOME, '.dsh-purge-trash')
+const TRASH = join(HOME, '.dsh-session-hub-trash')
 const trashIds = async () => {
 	try {
 		return (await readdir(TRASH, { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => d.name)
@@ -428,7 +428,7 @@ check('detaches the session from every workspace that listed it',
 	JSON.stringify(registryCalls.filter(([m]) => m === 'detach')))
 
 // ---------------------------------------------------------------------------
-// 11. The management API (`/api/dsh-purge.api`). Everything below drives the
+// 11. The management API (`/api/dsh-session-hub.api`). Everything below drives the
 //     route the settings page calls, which is the same shape the sidebar menu
 //     reaches through `.delete` — one implementation, two entry points.
 // ---------------------------------------------------------------------------
@@ -517,7 +517,7 @@ const annotated = await res.json()
 check('annotate stores tags, note and priority', res.status === 200 && annotated.ok === true, JSON.stringify(annotated))
 check('annotate de-duplicates and trims tags',
 	JSON.stringify(annotated.annotation?.tags) === '["work","spike"]', JSON.stringify(annotated.annotation?.tags))
-const stateFile = join(HOME, '.dsh-purge', 'state.json')
+const stateFile = join(HOME, '.dsh-session-hub', 'state.json')
 check('annotations land in the plugin state file, not a session log',
 	existsSync(stateFile), stateFile)
 const stateRaw = JSON.parse(await readFile(stateFile, 'utf8'))

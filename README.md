@@ -1,6 +1,7 @@
-# dsh-purge
+# dsh-session-hub
 
-一个 DeepSeek Harness（DSH）插件：**永久删除会话**。
+一个 DeepSeek Harness（DSH）插件：**会话管理中枢**。当前的核心能力是**永久删除会话**；工作区
+排序、无项目会话等组织能力在路线图上（见文末「改名与路线图」）。
 
 - 会话行 → 菜单最下方（`order: 500`，在官方 `archive` 400 之后）新增「删除会话」
 - 点击后弹出二次确认弹窗，确认后日志目录、投影缓存与回退快照被**就地销毁**
@@ -11,7 +12,7 @@
 复」）——这句话在过去几个版本里曾经与行为不一致（那时是移进回收站），现在一致了。
 
 > **回收站端点仍然保留，但不再被删除写入，也没有界面入口。** 宿主侧的 `restore` / `purgeTrash` /
-> `emptyTrash` / `cleanTrash` 与 `list` 里的 `trash` 字段都还在，它们操作 `<DSH_HOME>\.dsh-purge-trash\`
+> `emptyTrash` / `cleanTrash` 与 `list` 里的 `trash` 字段都还在，它们操作 `<DSH_HOME>\.dsh-session-hub-trash\`
 > 里由 `meta.json` 描述的条目；只是现在的删除**不放东西进去**。保留它们是为了将来想接回「可恢复」
 > 形态时能直接接上。历史上确实有真人在界面里用过移动形态，那些存量条目（8 条，26 MB）已按用户
 > 同意清空（见「一份已清除的历史残留」）。
@@ -265,7 +266,7 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
   的是 `'..'` 与 `'.'`（`'../../evil'` 在 `isSessionId` 就被挡下，断言它其实测的是另一道闸）。
   **这道栅栏是回退时被刻意保住的东西**：回退 `client.js` 到移动形态之前时，`index.js` 没有跟着回退，
   就是因为回退它会把这道栅栏一起丢掉。
-- **标签/备注/优先级不写进会话日志**：它们存在 `<DSH_HOME>\.dsh-purge\state.json`。写进日志会让
+- **标签/备注/优先级不写进会话日志**：它们存在 `<DSH_HOME>\.dsh-session-hub\state.json`。写进日志会让
   模型在下一轮读到，从而改变对话本身的含义——那是 UI 状态，不是对话内容。
 - **宿主端点比界面多**：`deleteMany` / `annotate` / `settings` / `cleanTrash` / `restore` /
   `purgeTrash` / `emptyTrash` 与 `list` 的 `trash` 字段**都还活着，但没有任何界面调用方**——上一版的
@@ -274,7 +275,7 @@ parentSession ∈ 已见集合`，上限 8 轮 / 512 个）——这是唯一能
   识的——用户抱怨的一直是界面不是 API，将来接回「可恢复」形态时这些端点直接可用。测试仍然覆盖它们
   （条目由测试自己按 `meta.json` 的形状造，不再靠删除顺带产生）。
   2026-10-26 新增的 `listOrphans` / `sweepOrphans` 同属这组「有端点、无界面」的能力：界面当前
-  没有入口调用它们，用 `/api/dsh-purge.api` 直接 POST 可用（`sweepOrphans` 记得先带
+  没有入口调用它们，用 `/api/dsh-session-hub.api` 直接 POST 可用（`sweepOrphans` 记得先带
   `dryRun: true` 看一眼名单）。
 
 ## 结构
@@ -287,16 +288,16 @@ client.js           客户端半：一行菜单项 + 确认弹窗（869 行，pl
 locale/{zh,en}.json 插件卡片的中文/英文标题与描述
 icon.svg            插件图标
 test/               十个自测套件 + 两个工具模块（guard.mjs 护栏、read-shipped.mjs 直读 asar）
-.scratch/           决策工单（dsh-purge/、hardening/、session-management/）+ 变红验证工具（一次性探针用完即删）
+.scratch/           决策工单（dsh-session-hub/、hardening/、session-management/）+ 变红验证工具（一次性探针用完即删）
 ```
 
 客户端半是**纯 JavaScript、无需构建**：宿主直接原样把 `client.js` 发给浏览器。它不 import 任何
 Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 primitives 复刻的，类名改到
-`dshpurge-` 前缀，颜色只用 `--dsw-alias-*` 主题令牌。
+`dshsessionhub-` 前缀，颜色只用 `--dsw-alias-*` 主题令牌。
 
 界面一共两件东西，都注册在官方槽位上：会话行菜单里的一行（`sidebar.workspaces.session.menu.item`，
-`dsh-purge.delete` order 500，排在官方 `archive` 400 之后，`replaceRisk` 是 `none`），以及
-`shell.overlay` 里的确认弹窗（`dsh-purge.confirm`）。**弹窗必须注册在 `shell.overlay` 而不是菜单行
+`dsh-session-hub.delete` order 500，排在官方 `archive` 400 之后，`replaceRisk` 是 `none`），以及
+`shell.overlay` 里的确认弹窗（`dsh-session-hub.confirm`）。**弹窗必须注册在 `shell.overlay` 而不是菜单行
 里面**：菜单行随菜单卸载，把弹窗挂在它下面会让弹窗在菜单关闭的同一刻消失。所以打开弹窗的请求放在
 插件自己的 store 里，由菜单行的 `onSelect` 写进去，弹窗再从 store 读——请求因此比那一行活得久。
 
@@ -305,7 +306,7 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 会话行菜单里的「批量管理…」（`order: 450`）与它打开的弹窗（会话页签的批量移入、回收站页签的
 恢复 / 彻底删除 / 清空）**已整体回退**，`client.js` 从 1508 行回到 869 行，只剩一行菜单项与确认
 弹窗。宿主侧的 `restore` / `purgeTrash` / `emptyTrash` / `deleteMany` / `annotate` / `settings` /
-`cleanTrash` 端点与 `.dsh-purge\state.json` **全部保留未删**——它们是可用代码，删掉宿主是更大更险
+`cleanTrash` 端点与 `.dsh-session-hub\state.json` **全部保留未删**——它们是可用代码，删掉宿主是更大更险
 的改动。代价必须如实说出：这些端点现在**没有任何界面调用方**，而且自永久删除回归后，回收站那一组
 连**写入者**都没有了。
 
@@ -344,7 +345,7 @@ Harness 客户端包——菜单行、弹窗的标记与 CSS 都是从官方 pri
 `client.js` 的**渲染描述符树**（桩 React + 桩 fetch）与宿主的**真实文件系统**，不是真实的 DSH
 界面。所以下面这些是**经过测试但从未被真人点过**的：
 
-- **菜单项的位置与文案**：`dsh-purge.delete`（order 500）排在官方 `archive`（400）之后，按 shell
+- **菜单项的位置与文案**：`dsh-session-hub.delete`（order 500）排在官方 `archive`（400）之后，按 shell
   的排序规则应该是菜单最下面那一项；它在真实菜单里的间距、分隔线（这行带 `separatorBefore`）与
   危险色**没有人看过**。
 - 弹窗的**焦点环、Escape 层级、Tab 陷阱**：有实现也有单测（`useModalLayer`），但真实浏览器里的
@@ -477,7 +478,7 @@ LF 改成 CRLF，而锚点是用 `\n` 写的——一次回退就能让一批多
 - **只断言「控件在」而不断言「行为发生」**。这一条在删除设置页时又犯了一次：`row subtitle` 断言原先
   写的是 `text.includes('C:/work')`，而 `text` 是整棵渲染树的 JSON——它同时也含未渲染的行对象本身，
   而后对象里就带着 `cwd`，所以**即使副标题一行都不渲染，断言照样全绿**。修法是按
-  `className === 'dshpurge-row-sub'` 取出**已渲染的节点**再断言（标题回退那条同理）。
+  `className === 'dshsessionhub-row-sub'` 取出**已渲染的节点**再断言（标题回退那条同理）。
 - **断言的对象恰好也是变异会保留的对象**。孤儿徽章原先只被断言「出现了」，而弹窗夹具里唯一的子代理
   行恰好就是孤儿，于是「凡 subagent 皆孤儿」也一样过。修法是加一个**父仍在的子代理**作对照
   （`client-selftest.mjs` 夹具里的 `session-child`，父是 `session-test`）。
@@ -541,7 +542,7 @@ session directory`（点名 `CACHE WITHOUT DIR: ["session-60c9e168-..."]`）。�
 （`raw.githubusercontent.com`）与各自的 registry 页，**否定结论一律用穷尽 grep 建立**，不靠 README
 没写就当成没有；确实无法建立的格子写 `unverified`。
 
-| | dsh-purge（本插件） | lsz-asd/dsh-plugin-session-delete | hkkz9522/dsh-session-manager | dream12347/dsh-session-manager |
+| | dsh-session-hub（本插件） | lsz-asd/dsh-plugin-session-delete | hkkz9522/dsh-session-manager | dream12347/dsh-session-manager |
 |---|---|---|---|---|
 | 版本 / star | 本地开发中 | v0.3.1 / 40–41★ | v0.6.3 / 41★ | v0.2.2 / 73★ |
 | 删除语义 | **永久删除**（就地 `rm -rf`，不可恢复） | 永久 `rm -rf` | 永久 `rm` | `rename` 进回收站（有 `TRASH_LIMIT = 10`，最旧自动清除） |
@@ -584,7 +585,7 @@ flush 复活的缓存**、日志目录**离开目录并集**（驱逐 `SessionSt
 
 ## 规划
 
-本插件的决策过程（含被否决的备选与未决问题）见 `.scratch/dsh-purge/map.md`；
+本插件的决策过程（含被否决的备选与未决问题）见 `.scratch/dsh-session-hub/map.md`；
 术语定义见 `GLOSSARY.md`。
 
 复现上面那两张表只要四条命令（都在 `.scratch/` 里，已随仓库提交）：
@@ -610,3 +611,19 @@ node .scratch/check-anchors.mjs    # 29 个锚点是否各自恰好命中一次
 
 一次性探针脚本与 asar dump 从不进仓库，用完即删（2026-10-22 一次清掉 248 个）。它们的价值在打印出来的
 那一刻就用完了，`.scratch/.gitignore` 保证新产生的那些也留在版本库外。
+
+## 改名与路线图
+
+2026-10-26 由 `dsh-purge` 改名为 **`dsh-session-hub`**（卡片标题「会话管理」）：插件将长成会话与
+工作区的组织中枢，不再只有「清除」一个职责。本次迁移是**纯改名**，行为零变化——包名、路由
+（`/api/dsh-session-hub.*`）、菜单/弹窗 id、CSS 前缀（`dshsessionhub-`）、状态目录
+（`.dsh-session-hub`）、环境变量（`DSH_SESSION_HUB_REAP_MS`）、全部测试断言与文档已同步。
+
+路线图（按序独立提交）：
+
+1. **进行中的工作区浮动置顶**：把正在开会的会话所在的工作区排到侧边栏前面，替代手动拖放。
+   宿主 `groupByWorkspace()` 按工作区数组原序生成组、之后无排序，组序只能由客户端补丁干预——
+   每次宿主更新都要复核。
+2. **无项目会话**：借鉴 dsh-codexlike-projectless（MIT，被 `engines.dsh` 钉死 rc.2 而在 rc.3 上
+   异常），按交互思路重写并与当前宿主对齐，不整包照搬。
+3. 后续再评估回收站形态是否接回（端点已就位）。

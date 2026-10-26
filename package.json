@@ -1,8 +1,8 @@
 {
-  "name": "@local/dsh-purge",
-  "version": "1.1.0",
+  "name": "@local/dsh-session-hub",
+  "version": "1.2.0",
   "private": true,
-  "description": "Permanently delete DSH conversations from the session row menu, destroying log directories, projection caches and rewind snapshots in place, cascading into subagent children, with an orphan sweep",
+  "description": "Session organization hub for DeepSeek Harness: permanently delete conversations (logs, caches, rewind snapshots) with cascade and orphan sweep; workspace ordering and projectless chats on the roadmap",
   "license": "MIT",
   "keywords": [
     "dsh",

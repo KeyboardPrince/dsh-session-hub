@@ -1,10 +1,10 @@
-# dsh-purge — agent notes
+# dsh-session-hub — agent notes
 
 ## Agent skills
 
 ### Issue tracker
 
-Issues live as local markdown files under `.scratch/` (the `dsh-purge` effort already uses `.scratch/dsh-purge/map.md` + `.scratch/dsh-purge/issues/`). See `docs/agents/issue-tracker.md`.
+Issues live as local markdown files under `.scratch/` (the `dsh-session-hub` effort already uses `.scratch/dsh-session-hub/map.md` + `.scratch/dsh-session-hub/issues/`). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

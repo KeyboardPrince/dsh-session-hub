@@ -1,5 +1,5 @@
 /**
- * dsh-purge — Host half.
+ * dsh-session-hub — Host half.
  *
  * DSH has no session-deletion API anywhere: `sessionController`,
  * `sessionPersistence`, `sessionQuery` and `workspaceRegistry` all expose
@@ -14,7 +14,7 @@
  * browser-session cookie. The plugin therefore never handles a token, and the
  * route is never reachable unauthenticated.
  *
- * @module dsh-purge
+ * @module dsh-session-hub
  */
 
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
@@ -22,7 +22,7 @@ import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 
 /** Route path the Client half posts to for a delete. Must live under `/api`. */
-const DELETE_ROUTE = '/api/dsh-purge.delete'
+const DELETE_ROUTE = '/api/dsh-session-hub.delete'
 
 /**
  * Every other operation the Client half needs, behind ONE route.
@@ -32,7 +32,7 @@ const DELETE_ROUTE = '/api/dsh-purge.delete'
  * body validation and error mapping. The action name is validated against a
  * closed set, so an unknown action is a 400 rather than a silent no-op.
  */
-const API_ROUTE = '/api/dsh-purge.api'
+const API_ROUTE = '/api/dsh-session-hub.api'
 
 /**
  * The trash directory, a SIBLING of `sessions/`.
@@ -45,10 +45,10 @@ const API_ROUTE = '/api/dsh-purge.api'
  * invisible rather than merely relocated — the same lesson the archive bug
  * taught, one level down.
  */
-const TRASH_DIR_NAME = '.dsh-purge-trash'
+const TRASH_DIR_NAME = '.dsh-session-hub-trash'
 
 /** Where this plugin keeps its own state. Never inside a session log. */
-const STATE_DIR_NAME = '.dsh-purge'
+const STATE_DIR_NAME = '.dsh-session-hub'
 
 /**
  * Grace period for the post-delete re-check of a deleted session's projection
@@ -63,7 +63,7 @@ const STATE_DIR_NAME = '.dsh-purge'
  * @returns the milliseconds to wait before the re-check.
  */
 function reapWindowMs() {
-	const raw = Number(process.env.DSH_PURGE_REAP_MS)
+	const raw = Number(process.env.DSH_SESSION_HUB_REAP_MS)
 	return Number.isFinite(raw) && raw >= 0 && raw <= 5000 ? raw : 300
 }
 
@@ -141,7 +141,7 @@ function projectionCachePath(sessionId) {
  * dedup refs are session-relative, so removing the whole directory is exactly
  * what that plugin's own `clearSession` does. The name on disk is the session
  * id after the rewind plugin's `safeSessionId` (only `[A-Za-z0-9._-]`
- * survive, `.`/`..` collapse to `session`); dsh-purge's `isSessionId` admits
+ * survive, `.`/`..` collapse to `session`); dsh-session-hub's `isSessionId` admits
  * the same character class, so the plain id reproduces the directory name.
  *
  * Deletion here must be conditional on existence, never on a plugin-version
@@ -1137,7 +1137,7 @@ export function apply(ctx) {
 				return Response.json(body, { status })
 			}
 		},
-	}), 'dsh-purge: delete route')
+	}), 'dsh-session-hub: delete route')
 
 	ctx.effect(() => ctx.connection.fetch.register({
 		path: API_ROUTE,
@@ -1154,7 +1154,7 @@ export function apply(ctx) {
 				return Response.json(body, { status })
 			}
 		},
-	}), 'dsh-purge: api route')
+	}), 'dsh-session-hub: api route')
 }
 
 /**

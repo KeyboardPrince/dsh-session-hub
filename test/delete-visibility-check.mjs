@@ -97,7 +97,7 @@ const services = new Map()
 		},
 		get: (name) => services.get(name),
 	})
-	const overlay = overlayEntries.find((spec) => spec?.id === 'dsh-purge.confirm')
+	const overlay = overlayEntries.find((spec) => spec?.id === 'dsh-session-hub.confirm')
 	if (overlay === undefined) throw new Error('overlay registration not found')
 	settle = overlay.inject().settle
 }

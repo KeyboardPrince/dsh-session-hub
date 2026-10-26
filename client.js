@@ -1,5 +1,5 @@
 /**
- * dsh-purge — Client half.
+ * dsh-session-hub — Client half.
  *
  * Adds one row to the bottom of a session row's "..." menu
  * (`sidebar.workspaces.session.menu.item`, order 500, after the shipped
@@ -15,27 +15,27 @@
  *    store is the only channel.
  * 2. Nothing from the harness may be imported here. The menu and dialog
  *    primitives are re-implemented below from their published markup and CSS,
- *    with classes renamed under the `dshpurge-` prefix and colours kept on
+ *    with classes renamed under the `dshsessionhub-` prefix and colours kept on
  *    theme tokens. React is the one shared module, taken from the page's
  *    frozen module table.
  *
- * @module dsh-purge/client
+ * @module dsh-session-hub/client
  */
 
 window.__ModuleLoader__.load({
-	id: '@local/dsh-purge',
+	id: '@local/dsh-session-hub',
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
 		const { Fragment, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
 
 		/** Must equal the package name: the loader keys the factory by it. */
-		const PLUGIN_ID = '@local/dsh-purge'
+		const PLUGIN_ID = '@local/dsh-session-hub'
 
 		/** Locale namespace for this package's own copy. */
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
-		const DELETE_ROUTE = 'api/dsh-purge.delete'
+		const DELETE_ROUTE = 'api/dsh-session-hub.delete'
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -126,18 +126,18 @@ window.__ModuleLoader__.load({
 		 * @returns the row.
 		 */
 		function MenuItemButton({ children, icon, danger, separatorBefore, disabled, title, onSelect }) {
-			return h('div', { className: 'dshpurge-item-wrap' },
-				separatorBefore === true && h('div', { className: 'dshpurge-separator', role: 'separator' }),
+			return h('div', { className: 'dshsessionhub-item-wrap' },
+				separatorBefore === true && h('div', { className: 'dshsessionhub-separator', role: 'separator' }),
 				h('button', {
 					type: 'button',
 					role: 'menuitem',
-					className: danger === true ? 'dshpurge-item dshpurge-item-danger' : 'dshpurge-item',
+					className: danger === true ? 'dshsessionhub-item dshsessionhub-item-danger' : 'dshsessionhub-item',
 					disabled: disabled === true,
 					title,
 					onClick: onSelect,
 				},
-					icon !== undefined && h('span', { className: 'dshpurge-item-icon' }, icon),
-					h('span', { className: 'dshpurge-item-label' }, children)))
+					icon !== undefined && h('span', { className: 'dshsessionhub-item-icon' }, icon),
+					h('span', { className: 'dshsessionhub-item-label' }, children)))
 		}
 
 		// ---------------------------------------------------------------------
@@ -270,29 +270,29 @@ window.__ModuleLoader__.load({
 			// Called before the early return so hook order stays stable.
 			useModalLayer(dialogRef, open, onClose)
 			if (open !== true) return null
-			return h('div', { className: 'dshpurge-modal-root', role: 'presentation' },
-				h('div', { className: 'dshpurge-modal-mask', 'aria-hidden': 'true', onClick: onClose }),
+			return h('div', { className: 'dshsessionhub-modal-root', role: 'presentation' },
+				h('div', { className: 'dshsessionhub-modal-mask', 'aria-hidden': 'true', onClick: onClose }),
 				h('div', {
 					ref: dialogRef,
 					tabIndex: -1,
-					className: 'dshpurge-modal-dialog',
+					className: 'dshsessionhub-modal-dialog',
 					role: 'dialog',
 					'aria-modal': 'true',
 					'aria-label': title,
 				},
-					h('div', { className: 'dshpurge-modal-content' },
-						h('div', { className: 'dshpurge-modal-header' },
-							h('h2', { className: 'dshpurge-modal-title' }, title),
+					h('div', { className: 'dshsessionhub-modal-content' },
+						h('div', { className: 'dshsessionhub-modal-header' },
+							h('h2', { className: 'dshsessionhub-modal-title' }, title),
 							h('button', {
 								type: 'button',
-								className: 'dshpurge-modal-close',
+								className: 'dshsessionhub-modal-close',
 								'aria-label': closeLabel,
 								onClick: onClose,
 							}, CloseIcon())),
 						description !== undefined && description !== '' &&
-							h('p', { className: 'dshpurge-modal-description' }, description),
-						children !== undefined && h('div', { className: 'dshpurge-modal-body' }, children)),
-					footer !== undefined && h('div', { className: 'dshpurge-modal-footer' }, footer)))
+							h('p', { className: 'dshsessionhub-modal-description' }, description),
+						children !== undefined && h('div', { className: 'dshsessionhub-modal-body' }, children)),
+					footer !== undefined && h('div', { className: 'dshsessionhub-modal-footer' }, footer)))
 		}
 
 		/**
@@ -308,7 +308,7 @@ window.__ModuleLoader__.load({
 		function PurgeButton({ danger, disabled, autoFocus, onClick, children }) {
 			return h('button', {
 				type: 'button',
-				className: danger === true ? 'dshpurge-button dshpurge-button-danger' : 'dshpurge-button',
+				className: danger === true ? 'dshsessionhub-button dshsessionhub-button-danger' : 'dshsessionhub-button',
 				disabled: disabled === true,
 				'data-modal-autofocus': autoFocus === true ? '' : undefined,
 				onClick,
@@ -399,7 +399,7 @@ window.__ModuleLoader__.load({
 				title: t('notice.title'),
 				description: t('notice.desc'),
 				footer: h(PurgeButton, { autoFocus: true, onClick: close }, t('notice.action')),
-			}, h('div', { className: 'dshpurge-status', role: 'status' }, t('notice.detail', { key: String(notice) })))
+			}, h('div', { className: 'dshsessionhub-status', role: 'status' }, t('notice.detail', { key: String(notice) })))
 		}
 
 		/**
@@ -434,7 +434,7 @@ window.__ModuleLoader__.load({
 						try {
 							removed = (await settle?.(request.sessionId, result)) === true
 						} catch (reason) {
-							console.warn('dsh-purge: post-delete refresh failed', reason)
+							console.warn('dsh-session-hub: post-delete refresh failed', reason)
 						}
 						setDeleting(false)
 						requestStore.set(null)
@@ -462,8 +462,8 @@ window.__ModuleLoader__.load({
 					h(PurgeButton, { disabled: deleting, autoFocus: true, onClick: close }, t('cancel')),
 					h(PurgeButton, { danger: true, disabled: deleting, onClick: confirm }, t('confirm.action'))),
 			},
-				deleting && h('div', { className: 'dshpurge-status', role: 'status' }, t('confirm.pending')),
-				error !== null && h('div', { className: 'dshpurge-error', role: 'alert' }, error))
+				deleting && h('div', { className: 'dshsessionhub-status', role: 'status' }, t('confirm.pending')),
+				error !== null && h('div', { className: 'dshsessionhub-error', role: 'alert' }, error))
 		}
 
 		// ---------------------------------------------------------------------
@@ -479,94 +479,94 @@ window.__ModuleLoader__.load({
 		 * plugin's own subtree — they go in one `<style>` in `document.head`.
 		 */
 		const CSS = `
-.dshpurge-item-wrap { position: relative; }
-.dshpurge-item {
+.dshsessionhub-item-wrap { position: relative; }
+.dshsessionhub-item {
   display: flex; align-items: center; gap: 6px; width: 100%;
   min-height: 34px; padding: 6px 8px; border: none;
   border-radius: var(--dsw-radius-md, 12px);
   background: transparent; cursor: pointer; font-size: 13px; line-height: 20px;
   color: var(--dsw-alias-label-primary); text-align: left;
 }
-.dshpurge-item:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
-.dshpurge-item:focus-visible:not(:disabled) {
+.dshsessionhub-item:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dshsessionhub-item:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover); outline: none;
 }
-.dshpurge-item:disabled { opacity: 0.4; cursor: not-allowed; }
-.dshpurge-item-danger { color: var(--dsw-alias-state-error-primary); }
-.dshpurge-item-danger .dshpurge-item-icon { color: var(--dsw-alias-state-error-primary); }
-.dshpurge-item-danger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-danger); }
-.dshpurge-item-danger:focus-visible:not(:disabled) {
+.dshsessionhub-item:disabled { opacity: 0.4; cursor: not-allowed; }
+.dshsessionhub-item-danger { color: var(--dsw-alias-state-error-primary); }
+.dshsessionhub-item-danger .dshsessionhub-item-icon { color: var(--dsw-alias-state-error-primary); }
+.dshsessionhub-item-danger:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover-danger); }
+.dshsessionhub-item-danger:focus-visible:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover-danger); outline: none;
 }
-.dshpurge-item-icon {
+.dshsessionhub-item-icon {
   display: inline-flex; flex: none; width: 14px; height: 14px;
   align-items: center; justify-content: center; color: var(--dsw-alias-menu-icon);
 }
-.dshpurge-item-icon svg { width: 14px; height: 14px; }
-.dshpurge-item-label {
+.dshsessionhub-item-icon svg { width: 14px; height: 14px; }
+.dshsessionhub-item-label {
   flex: 1; min-width: 0; overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap;
 }
-.dshpurge-separator {
+.dshsessionhub-separator {
   height: 0.5px; margin: 3px 2px; background: var(--dsw-alias-border-l2);
 }
-.dshpurge-modal-root {
+.dshsessionhub-modal-root {
   pointer-events: auto; position: fixed; inset: 0; z-index: 1000;
   display: flex; align-items: center; justify-content: center;
   padding: max(24px, var(--dsh-frame-overlay-top, 24px)) 24px;
 }
-.dshpurge-modal-mask {
+.dshsessionhub-modal-mask {
   position: absolute; inset: var(--dsh-frame-chrome-top, 0px) 0 0;
   backdrop-filter: var(--dsw-mask-blur, blur(2px));
 }
-.dshpurge-modal-mask::after {
+.dshsessionhub-modal-mask::after {
   content: ''; position: absolute; inset: 0;
   background: var(--dsw-alias-bg-mask-1);
-  animation: dshpurge-enter var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
+  animation: dshsessionhub-enter var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
 }
-.dshpurge-modal-dialog {
+.dshsessionhub-modal-dialog {
   box-sizing: border-box; position: relative; z-index: 1;
   display: flex; flex-direction: column; gap: 20px;
   width: min(380px, 100%); padding: 0 0 24px; overflow: hidden; border: 0;
   border-radius: var(--dsw-radius-panel, 28px);
   background: var(--dsw-alias-bg-layer-2);
   box-shadow: var(--dsw-elevation-prominent, 0 3px 8px rgba(0,0,0,0.04));
-  animation: dshpurge-enter var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
+  animation: dshsessionhub-enter var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
 }
-.dshpurge-modal-dialog:focus { outline: none; }
-@keyframes dshpurge-enter { from { opacity: 0; } to { opacity: 1; } }
+.dshsessionhub-modal-dialog:focus { outline: none; }
+@keyframes dshsessionhub-enter { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) {
-  .dshpurge-modal-mask::after, .dshpurge-modal-dialog { animation: none; }
+  .dshsessionhub-modal-mask::after, .dshsessionhub-modal-dialog { animation: none; }
 }
-.dshpurge-modal-content { display: flex; flex-direction: column; width: 100%; }
-.dshpurge-modal-header {
+.dshsessionhub-modal-content { display: flex; flex-direction: column; width: 100%; }
+.dshsessionhub-modal-header {
   display: flex; align-items: center; justify-content: space-between;
   gap: 8px; padding: 22px 14px 12px 24px;
 }
-.dshpurge-modal-title {
+.dshsessionhub-modal-title {
   margin: 0; font-size: 16px; line-height: 24px; font-weight: 500;
   color: var(--dsw-alias-label-primary);
 }
-.dshpurge-modal-close {
+.dshsessionhub-modal-close {
   flex: none; display: inline-flex; align-items: center; justify-content: center;
   width: 28px; height: 28px; border: none;
   border-radius: var(--dsw-radius-sm, 8px);
   background: transparent; cursor: pointer; color: var(--dsw-alias-label-secondary);
 }
-.dshpurge-modal-close:hover { background: var(--dsw-alias-interactive-bg-hover); }
-.dshpurge-modal-description {
+.dshsessionhub-modal-close:hover { background: var(--dsw-alias-interactive-bg-hover); }
+.dshsessionhub-modal-description {
   margin: 0; padding: 0 24px; font-size: 14px; line-height: 22px;
   font-weight: 400; color: var(--dsw-alias-label-primary);
 }
-.dshpurge-modal-body {
+.dshsessionhub-modal-body {
   display: flex; flex-direction: column; min-width: 0;
   margin-top: 20px; padding: 0 24px;
 }
-.dshpurge-modal-footer {
+.dshsessionhub-modal-footer {
   display: flex; align-items: center; justify-content: flex-end;
   gap: 8px; padding: 0 24px;
 }
-.dshpurge-button {
+.dshsessionhub-button {
   box-sizing: border-box; display: inline-flex; align-items: center;
   justify-content: center; gap: 4px; height: 36px; padding: 0 14px;
   border: 0.5px solid var(--dsw-alias-border-l3);
@@ -574,14 +574,14 @@ window.__ModuleLoader__.load({
   cursor: pointer; font-size: 14px; line-height: 22px;
   color: var(--dsw-alias-label-primary); background: transparent;
 }
-.dshpurge-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
-.dshpurge-button:disabled { cursor: not-allowed; opacity: 0.4; }
-.dshpurge-button-danger:not(:disabled) { color: var(--dsw-alias-state-error-primary); }
-.dshpurge-status {
+.dshsessionhub-button:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
+.dshsessionhub-button:disabled { cursor: not-allowed; opacity: 0.4; }
+.dshsessionhub-button-danger:not(:disabled) { color: var(--dsw-alias-state-error-primary); }
+.dshsessionhub-status {
   color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
 }
-.dshpurge-error {
-  color: var(--dshpurge-error, var(--dsw-alias-state-error-primary));
+.dshsessionhub-error {
+  color: var(--dshsessionhub-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
 }
 `
@@ -742,7 +742,7 @@ window.__ModuleLoader__.load({
 					try {
 						if (replacement !== undefined) uiWorkspace?.openSession?.(replacement)
 					} catch (reason) {
-						console.warn('dsh-purge: could not leave the deleted session', reason)
+						console.warn('dsh-session-hub: could not leave the deleted session', reason)
 					}
 				}
 
@@ -779,7 +779,7 @@ window.__ModuleLoader__.load({
 			} catch (reason) {
 				// Settling is cosmetic: the deletion already happened, so a
 				// failure here must not be reported as a failed deletion.
-				console.warn('dsh-purge: post-delete refresh failed', reason)
+				console.warn('dsh-session-hub: post-delete refresh failed', reason)
 				return false
 			}
 		}
@@ -822,21 +822,21 @@ window.__ModuleLoader__.load({
 				const noticeStore = createStore(null)
 
 				ctx.effect(() => {
-					const existing = document.querySelector('style[data-dsh-purge]')
+					const existing = document.querySelector('style[data-dsh-session-hub]')
 					if (existing !== null) return () => {}
 					const tag = document.createElement('style')
-					tag.setAttribute('data-dsh-purge', '')
+					tag.setAttribute('data-dsh-session-hub', '')
 					tag.textContent = CSS
 					document.head.appendChild(tag)
 					return () => { tag.remove() }
-				}, 'dsh-purge: styles')
+				}, 'dsh-session-hub: styles')
 
-				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-purge: dictionaries')
+				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-session-hub: dictionaries')
 
 				// The row: closes the menu, then opens the confirmation dialog.
 				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
 					name: 'sidebar.workspaces.session.menu.item',
-					id: 'dsh-purge.delete',
+					id: 'dsh-session-hub.delete',
 					// 500 places it below the shipped archive row (400).
 					order: 500,
 					locale: NS,
@@ -855,7 +855,7 @@ window.__ModuleLoader__.load({
 				// the menu and `shell.overlay` receives no owner props.
 				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
 					name: 'shell.overlay',
-					id: 'dsh-purge.confirm',
+					id: 'dsh-session-hub.confirm',
 					locale: NS,
 					inject: () => ({
 						requestStore,

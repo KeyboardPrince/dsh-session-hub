@@ -12,7 +12,7 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 
 ## Current state in this repo
 
-Single-context. `GLOSSARY.md` exists at the repo root and is actively maintained (deletion semantics, orphan subagent session vs orphan projection cache, trash vs purge vocabulary). `GLOSSARY-MAP.md` and `docs/adr/` do not exist yet; decision history lives in `.scratch/dsh-purge/map.md` under "Decisions so far" instead.
+Single-context. `GLOSSARY.md` exists at the repo root and is actively maintained (deletion semantics, orphan subagent session vs orphan projection cache, trash vs purge vocabulary). `GLOSSARY-MAP.md` and `docs/adr/` do not exist yet; decision history lives in `.scratch/dsh-session-hub/map.md` under "Decisions so far" instead.
 
 ## File structure
 

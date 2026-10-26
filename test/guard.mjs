@@ -1,5 +1,5 @@
 /**
- * Shared safety guard for dsh-purge tests.
+ * Shared safety guard for dsh-session-hub tests.
  *
  * This exists because of a real incident: a diagnostic script drove the
  * plugin's own delete handler against ids read from the live session root, and
@@ -20,7 +20,7 @@ import { readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 
 /** Marker every synthetic id must carry, so it can never collide with a real one. */
-export const SYNTHETIC_MARKER = 'dshpurge-selftest'
+export const SYNTHETIC_MARKER = 'dshsessionhub-selftest'
 
 /**
  * The trash root's directory name, mirrored from `index.js`.
@@ -30,7 +30,7 @@ export const SYNTHETIC_MARKER = 'dshpurge-selftest'
  * `extraRoots`. `guard-check.mjs` asserts it still matches the plugin constant,
  * which is what keeps this mirror from rotting silently.
  */
-const TRASH_DIR_NAME = '.dsh-purge-trash'
+const TRASH_DIR_NAME = '.dsh-session-hub-trash'
 
 /** Real session ids are `session-` + a UUID. */
 const REAL_ID = /^session-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
@@ -70,7 +70,7 @@ export function assertSyntheticTarget(sessionId, exists) {
  * once cancelled out and turned a real defect green.
  *
  * Matching on the marker is safe: a real session id is `session-` plus a UUID and
- * can never contain `dshpurge-selftest`, which {@link assertSyntheticTarget} also
+ * can never contain `dshsessionhub-selftest`, which {@link assertSyntheticTarget} also
  * enforces in the other direction. Every path is re-checked to still carry the
  * marker immediately before it is removed.
  *

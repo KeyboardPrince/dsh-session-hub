@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "Purge sessions permanently (dsh-purge)",
-    "description": "Adds \"Delete session\" at the bottom of a session row's \"...\" menu: destroys the session's log directory and projection cache in place, cascading into its subagent children. Cannot be undone."
+    "title": "Session hub (dsh-session-hub)",
+    "description": "A session organization hub: adds \"Delete session\" at the bottom of a session row's \"...\" menu — destroys the log directory, projection cache and rewind snapshots in place, cascades into subagent children, and can sweep orphaned child sessions whose parents are gone. Cannot be undone."
   }
 }

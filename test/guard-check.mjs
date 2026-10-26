@@ -61,10 +61,10 @@ check('allows the live home only with an explicit opt-in', !refuses(() =>
 import { mkdirSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
-const SWEEP_HOME = join(tmpdir(), `dsh-purge-sweep-${Date.now()}`)
+const SWEEP_HOME = join(tmpdir(), `dsh-session-hub-sweep-${Date.now()}`)
 const SWEEP_SESSIONS = join(SWEEP_HOME, 'sessions')
 const SWEEP_CACHE = join(SWEEP_HOME, 'storages', 'session_projcache', 'sessions')
-const SWEEP_TRASH = join(SWEEP_HOME, '.dsh-purge-trash')
+const SWEEP_TRASH = join(SWEEP_HOME, '.dsh-session-hub-trash')
 rmSync(SWEEP_HOME, { recursive: true, force: true })
 for (const dir of [SWEEP_SESSIONS, SWEEP_CACHE, SWEEP_TRASH]) mkdirSync(dir, { recursive: true })
 
@@ -108,7 +108,7 @@ check('a home without the roots does not throw', !refuses(() =>
 
 // An extra root outside the defaults (a misplaced in-`sessions/` trash root, as a
 // broken build produces) must be searched too.
-const STRAY_ROOT = join(SWEEP_SESSIONS, '.dsh-purge-trash')
+const STRAY_ROOT = join(SWEEP_SESSIONS, '.dsh-session-hub-trash')
 const STRAY = seedDir(STRAY_ROOT, `0179-${SYNTHETIC_MARKER}-stray`)
 writeFileSync(join(STRAY_ROOT, 'keep-me.txt'), 'not synthetic')
 sweepSyntheticResidue(SWEEP_HOME, [STRAY_ROOT])
@@ -120,7 +120,7 @@ check('a non-marker file in an extra root survives', existsSync(join(STRAY_ROOT,
 const pluginSource = readFileSync(join(here, '..', 'index.js'), 'utf8')
 const pluginTrashName = /const TRASH_DIR_NAME = '([^']+)'/.exec(pluginSource)?.[1]
 check('the mirrored trash name still matches index.js',
-	pluginTrashName === '.dsh-purge-trash', String(pluginTrashName))
+	pluginTrashName === '.dsh-session-hub-trash', String(pluginTrashName))
 
 rmSync(SWEEP_HOME, { recursive: true, force: true })
 
