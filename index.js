@@ -17,9 +17,10 @@
  * @module dsh-session-hub
  */
 
-import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { cp, mkdir, readFile, readdir, rename, rmdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 /** Route path the Client half posts to for a delete. Must live under `/api`. */
 const DELETE_ROUTE = '/api/dsh-session-hub.delete'
@@ -335,7 +336,11 @@ function statePath() {
 
 /** The state shape when nothing has been stored yet. */
 function emptyState() {
-	return { version: 1, settings: { autoCleanDays: 0 }, annotations: {} }
+	return {
+		version: 1,
+		settings: { autoCleanDays: 0, projectlessRoot: '', projectlessRoots: [] },
+		annotations: {},
+	}
 }
 
 /**
@@ -358,6 +363,14 @@ async function readState() {
 			autoCleanDays: Number.isFinite(parsed?.settings?.autoCleanDays)
 				? Math.max(0, Math.trunc(parsed.settings.autoCleanDays))
 				: 0,
+			projectlessRoot: typeof parsed?.settings?.projectlessRoot === 'string'
+				? parsed.settings.projectlessRoot
+				: '',
+			projectlessRoots: Array.isArray(parsed?.settings?.projectlessRoots)
+				? parsed.settings.projectlessRoots
+					.filter((entry) => typeof entry === 'string' && entry !== '')
+					.slice(0, PROJECTLESS_ROOT_HISTORY)
+				: [],
 		},
 		annotations: typeof parsed.annotations === 'object' && parsed.annotations !== null
 			? parsed.annotations
@@ -394,6 +407,256 @@ function annotationFor(state, sessionId) {
 		note: typeof raw?.note === 'string' ? raw.note : '',
 		priority: Number.isFinite(raw?.priority) ? raw.priority : 0,
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Projectless sessions（无项目会话）— see .scratch/projectless/spec.md
+// ---------------------------------------------------------------------------
+
+/** Windows reserved device names, per the upstream plugin's proven table. */
+const WINDOWS_RESERVED_NAMES = new Set([
+	'CON', 'PRN', 'AUX', 'NUL',
+	'COM1', 'COM2', 'COM3', 'COM4', 'COM5', 'COM6', 'COM7', 'COM8', 'COM9',
+	'LPT1', 'LPT2', 'LPT3', 'LPT4', 'LPT5', 'LPT6', 'LPT7', 'LPT8', 'LPT9',
+])
+
+/** UTF-8 byte cap for one topic directory name (the upstream figure). */
+const TOPIC_MAX_BYTES = 240
+
+/** Directory name used when a topic cannot be derived at all. */
+const FALLBACK_TOPIC = '未命名会话'
+
+/** How many past roots stay matchable for their leftover stubs. */
+const PROJECTLESS_ROOT_HISTORY = 20
+
+/**
+ * Compare two absolute paths Windows-credibly: the same location can arrive
+ * with different separator or drive-letter casing.
+ */
+function samePath(a, b) {
+	return a === b || a.toLowerCase() === b.toLowerCase()
+}
+
+/** Whether `child` lies strictly inside `root` (either separator, any casing). */
+function pathContains(root, child) {
+	if (samePath(root, child)) return false
+	const back = root.endsWith('\\') || root.endsWith('/') ? root : `${root}\\`
+	const forward = root.endsWith('\\') || root.endsWith('/') ? root : `${root}/`
+	return pathHasPrefix(child, back) || pathHasPrefix(child, forward)
+}
+
+function pathHasPrefix(child, prefix) {
+	return child.startsWith(prefix) || child.toLowerCase().startsWith(prefix.toLowerCase())
+}
+
+/**
+ * Classify one absolute cwd against the known projectless roots.
+ *
+ * `date`    = `<root>/<YYYY-MM-DD>`         — a stub's working directory.
+ * `leaf`    = `<root>/<YYYY-MM-DD>/<topic>` — a real projectless session's.
+ * `outside` = everything else, never touched by this feature.
+ */
+function classifyProjectlessPath(cwd, roots) {
+	for (const root of roots) {
+		if (typeof root !== 'string' || root === '' || !pathContains(root, cwd)) continue
+		const rel = cwd.slice(root.length).replace(/^[\\/]+/, '')
+		const segments = rel.split(/[\\/]/).filter((segment) => segment !== '')
+		if (segments.length === 2 && /^\d{4}-\d{2}-\d{2}$/.test(segments[0])) {
+			return { kind: 'leaf', root, date: segments[0], name: segments[1] }
+		}
+		if (segments.length === 1 && /^\d{4}-\d{2}-\d{2}$/.test(segments[0])) {
+			return { kind: 'date', root, date: segments[0] }
+		}
+	}
+	return { kind: 'outside' }
+}
+
+/**
+ * Turn a first-message text into one safe directory name, following the
+ * upstream plugin's proven rules: illegal characters become `_`, Windows
+ * reserved device names get a `_` prefix, the UTF-8 budget is 240 bytes, and
+ * trailing dots/spaces (which Windows silently drops) are stripped.
+ */
+function sanitizeTopicName(raw, fallback) {
+	if (typeof raw !== 'string') return fallback
+	let name = raw.replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
+	const bytes = Buffer.from(name, 'utf8')
+	if (bytes.length > TOPIC_MAX_BYTES) {
+		name = bytes.subarray(0, TOPIC_MAX_BYTES).toString('utf8').replaceAll('\uFFFD', '')
+	}
+	name = name.replace(/[. ]+$/g, '')
+	if (name === '') return fallback
+	const stem = name.split(/[.(]/)[0].toUpperCase()
+	if (WINDOWS_RESERVED_NAMES.has(stem)) name = `_${name}`
+	return name
+}
+
+/** The local calendar date as `YYYY-MM-DD`. */
+function localDateString(now = new Date()) {
+	const month = String(now.getMonth() + 1).padStart(2, '0')
+	const day = String(now.getDate()).padStart(2, '0')
+	return `${now.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * The first unused `<base>`, `<base>_2`, `<base>_3`, … directory name under
+ * `parent`. Existence is probed, so a name freed by an external delete can be
+ * reused, and two racing calls still fail loudly at mkdir instead of silently
+ * sharing one directory.
+ */
+async function uniqueDirectoryWithin(parent, base) {
+	let candidate = join(parent, base)
+	for (let n = 2; await exists(candidate); n++) {
+		if (n > 999) throw new Error('同话题目录冲突过多，请换个说法。')
+		candidate = join(parent, `${base}_${n}`)
+	}
+	return candidate
+}
+
+/**
+ * Create `<root>/<date>/<unique topic>` after checking the root is one the
+ * user actually configured. That membership check is what keeps this
+ * authenticated route from becoming a generic "mkdir anywhere" primitive.
+ */
+async function createProjectlessDirectory(state, root, topic) {
+	const configured = typeof root === 'string' && root !== ''
+		&& state.settings.projectlessRoots.some((entry) => samePath(entry, root))
+	if (!configured) {
+		const error = new Error('根目录不在已保存的无项目根目录里。')
+		error.code = 'bad-request'
+		throw error
+	}
+	const dateDir = join(root, localDateString())
+	await mkdir(dateDir, { recursive: true })
+	const dir = await uniqueDirectoryWithin(dateDir, sanitizeTopicName(topic, FALLBACK_TOPIC))
+	await mkdir(dir, { recursive: true })
+	return { dir }
+}
+
+/**
+ * Derive the topic for a projectless session's first send.
+ *
+ * The topic comes from the harness's own title service: its registered
+ * provider is the exact machinery first-prompt titling uses, called here with
+ * a synthetic single-message transcript BEFORE the session exists (the folder
+ * name must be known first). Every failure path degrades to the fallback
+ * name — a naming hiccup must never block the send.
+ *
+ * The returned title is already filesystem-sanitized, so the directory created
+ * from it and the session renamed to it are identical, character for character.
+ *
+ * @param ctx - the plugin context.
+ * @param text - the first message's text.
+ * @param route - the model the user picked, as `{provider, model}`.
+ * @returns the sanitized topic and whether it is the fallback.
+ */
+async function prepareProjectlessTopic(ctx, text, route) {
+	const fallback = { title: FALLBACK_TOPIC, fallback: true }
+	try {
+		const trimmed = typeof text === 'string' ? text.trim() : ''
+		if (trimmed === '') return fallback
+		const service = ctx.get('sessionTitle')
+		const provider = service?.registration?.provider
+		if (typeof provider?.generate !== 'function') return fallback
+		const result = await provider.generate({
+			session: { id: `projectless-${randomUUID()}` },
+			messages: [{ seq: 1, text: trimmed }],
+			...(typeof route?.provider === 'string' && typeof route?.model === 'string'
+				? { route: { provider: route.provider, model: route.model } }
+				: {}),
+			signal: AbortSignal.timeout(20_000),
+		})
+		if (typeof result?.title !== 'string' || result.title.trim() === '') return fallback
+		const title = sanitizeTopicName(result.title, FALLBACK_TOPIC)
+		return { title, fallback: title === FALLBACK_TOPIC }
+	} catch {
+		// Provider missing, LLM failure, timeout, malformed answer: the send
+		// goes on under the fallback name either way.
+		return fallback
+	}
+}
+
+/**
+ * After a projectless session is destroyed, its working folder may remain.
+ * An EMPTY leaf (`<root>/<date>/<topic>`) is swept right away; anything with
+ * bytes in it is kept and reported. A date directory itself is never swept —
+ * the same day's other stubs live there.
+ *
+ * @returns `{ workingDirRemoved: true }`, `{ keptWorkingDir }`, or undefined
+ *   when the cwd is not a projectless leaf (the ordinary session case).
+ */
+async function settleProjectlessWorkingDir(cwd) {
+	const state = await readState()
+	const roots = [state.settings.projectlessRoot, ...state.settings.projectlessRoots]
+		.filter((root) => typeof root === 'string' && root !== '')
+	if (classifyProjectlessPath(cwd, roots).kind !== 'leaf') return undefined
+	try {
+		await rmdir(cwd)
+		return { workingDirRemoved: true }
+	} catch {
+		return { keptWorkingDir: cwd }
+	}
+}
+
+/**
+ * Best-effort removal of the blank stubs a root leaves behind when it is
+ * cleared. Only sessions with NOTHING on disk qualify — a stub has no log by
+ * definition, so any byte found means it is somebody's conversation and that
+ * session is skipped, never destroyed.
+ */
+async function sweepProjectlessStubs(ctx, root) {
+	const normalized = resolve(root)
+	// A never-used stub may exist ONLY in the live store (the persistence
+	// backend writes nothing until a first append), so candidates come from
+	// both the store and the persistence walk.
+	const candidates = new Map()
+	const store = ctx.get('sessions')
+	for (const session of store?.list?.() ?? []) {
+		if (typeof session?.id === 'string' && typeof session?.header?.cwd === 'string') {
+			candidates.set(session.id, session.header)
+		}
+	}
+	try {
+		const snapshots = await ctx.get('sessionPersistence')?.list?.()
+		if (Array.isArray(snapshots)) {
+			for (const snapshot of snapshots) {
+				const header = snapshot?.header ?? snapshot
+				if (typeof header?.id === 'string' && typeof header?.cwd === 'string') {
+					candidates.set(header.id, header)
+				}
+			}
+		}
+	} catch {
+		// A storage fault just shrinks the candidate set; it must not fail the
+		// settings save that triggered the sweep.
+	}
+	const swept = []
+	let skipped = 0
+	for (const [id, header] of candidates) {
+		const cwd = header?.cwd
+		if (typeof cwd !== 'string' || !pathContains(normalized, cwd)) continue
+		// The one hard rule: a stub is EMPTY by definition. Any byte on disk
+		// means it is somebody's conversation and it is skipped, never destroyed.
+		const dirs = await findSessionDirs(id)
+		let hasContent = false
+		for (const dir of dirs) {
+			try {
+				if ((await readdir(dir)).length > 0) { hasContent = true; break }
+			} catch {
+				// An unreadable directory counts as content: skip.
+				hasContent = true
+				break
+			}
+		}
+		if (hasContent) { skipped += 1; continue }
+		try {
+			// destroySession runs its own running-agent and subagent gates, so a
+			// false candidate here is refused, not destroyed.
+			await destroySession(ctx, id)
+			swept.push(id)
+		} catch { skipped += 1 }
+	}
+	return { swept, skipped }
 }
 
 /**
@@ -994,6 +1257,10 @@ async function purgeSession(ctx, sessionId) {
 	// store, and a partial list there would strand children on disk.
 	const children = await findSubagentDescendants(ctx, sessionId)
 
+	// Capture the working directory before anything is destroyed: the header
+	// read falls back to persistence, which loses the entry once files go.
+	const cwd = (await sessionHeader(ctx, sessionId))?.cwd
+
 	const result = await destroySession(ctx, sessionId)
 
 	const cascaded = []
@@ -1020,7 +1287,8 @@ async function purgeSession(ctx, sessionId) {
 		}
 	}
 
-	return { ...result, cascaded }
+	const workingDir = typeof cwd === 'string' ? await settleProjectlessWorkingDir(cwd) : undefined
+	return { ...result, cascaded, ...(workingDir ?? {}) }
 }
 
 /**
@@ -1210,6 +1478,30 @@ async function runAction(ctx, action, body) {
 				state.settings.autoCleanDays = Math.trunc(days)
 				await writeState(state)
 			}
+			if (body?.projectlessRoot !== undefined) {
+				if (typeof body.projectlessRoot !== 'string') throw badRequest('projectlessRoot 必须是字符串。')
+				const previous = state.settings.projectlessRoot
+				const raw = body.projectlessRoot.trim()
+				// Validate the RAW input: resolve() would silently turn a relative
+				// path into an absolute one against the host process's cwd.
+				if (raw !== '' && !isAbsolute(raw)) throw badRequest('projectlessRoot 必须是绝对路径。')
+				const next = raw === '' ? '' : resolve(raw)
+				if (next !== previous) {
+					state.settings.projectlessRoot = next
+					if (next !== '') {
+						state.settings.projectlessRoots = [next, ...state.settings.projectlessRoots
+							.filter((root) => !samePath(root, next))]
+							.slice(0, PROJECTLESS_ROOT_HISTORY)
+					}
+					await writeState(state)
+					// Clearing the root strands its stubs: sweep the empty ones now
+					// (best-effort; anything with content on disk is never touched).
+					if (next === '' && previous !== '') {
+						const swept = await sweepProjectlessStubs(ctx, previous)
+						return { settings: state.settings, swept }
+					}
+				}
+			}
 			return { settings: state.settings }
 		}
 		case 'cleanTrash': {
@@ -1231,6 +1523,18 @@ async function runAction(ctx, action, body) {
 				return { dryRun: true, count: orphans.length, orphans: orphans.map((h) => h.id) }
 			}
 			return sweepOrphans(ctx)
+		}
+		case 'projectlessCreateDirectory': {
+			if (typeof body?.topic !== 'string') throw badRequest('缺少话题文本。')
+			if (typeof body?.root !== 'string' || body.root === '') throw badRequest('缺少根目录。')
+			const state = await readState()
+			return await createProjectlessDirectory(state, resolve(body.root), body.topic)
+		}
+		case 'projectlessPrepareTopic': {
+			const route = typeof body?.route?.provider === 'string' && typeof body?.route?.model === 'string'
+				? { provider: body.route.provider, model: body.route.model }
+				: undefined
+			return await prepareProjectlessTopic(ctx, typeof body?.text === 'string' ? body.text : '', route)
 		}
 		default: {
 			throw badRequest(`未知的 action：${action}`)
