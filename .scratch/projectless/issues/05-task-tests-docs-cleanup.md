@@ -1,5 +1,15 @@
 Type: task
-Status: ready-for-agent
+Status: claimed
+
+## Comments
+
+- 2026-10-26：测试与验证部分完成（commit 1868dea）：
+  - e2e-real-home 24→35：真实 home 上全链路（存根→话题兜底→建目录→删会话→空目录清/日期目录留/非空目录保），合成根目录进出都由 exit 钩子+内联清扫兜底，实测无残留。
+  - 变红验证 14/14（redverify-extra 清单 +4 旧，+10 新）：全部「注入→红→还原→绿」实测。途中抓到并修复三类测试自身缺陷（锚点缩进/行尾 CRLF/锚点改名迁移残留 `dsh-purge.confirm`）。
+  - check-anchors 39/39 恰好命中一次（修掉改名迁移遗留的 `dsh-purge.confirm` 死锚点）。
+  - run-all 全绿：host-selftest 127、client-selftest 92、e2e 35、其余 7 套合计 178。
+  - README 章节、profile 依赖清理、用户验收后重装：待用户在界面上验收后执行（第 8、9 条）。
+- 2026-10-26 补充：CRLF 是 `core.autocrlf` 在 `git stash`/恢复时写入的（README 已警告的坑），fix-eol.mjs 已归一化 4 个文件。
 Blocked by: 01, 02, 03, 04
 
 # 全量测试、文档与旧依赖清理

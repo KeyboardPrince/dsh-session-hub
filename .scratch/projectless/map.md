@@ -25,6 +25,8 @@ dsh-session-hub 长成会话与工作区组织中枢的第二步：无项目会�
 - 2026-10-26 核查：workspace rename 不迁移会话（50d6dfff）→「先发后改名」排除，迷你 composer 坐实。
 - 2026-10-26 核查（4f18bbb5）：标题绑定定案 `session.rename`（写入 source:user，自动起名对改过名会话直接让位，first-prompt 与 fallback 都不覆盖）；程序化发送走远程 `session.prompt`（注入 `sessions` 服务 `using()+binding.prompt`，conversation.sendSession 属内部对象路径弃用）；导航 `uiWorkspace.openSession(id)`；工作区列表 = `workspaces` 服务 `list.getSnapshot()` 的 `{items,phase}`；槽位占用 = `ctx.slots.inject(name,()=>ctx.slots.register(descriptor, React 函数组件))`，single 收渲染点 props，chain 收 `{sessionId,session,pendingInteraction,matched}`。
 - 2026-10-26 实现：迷你 composer v1 含模型选择（用户确认升级）；「先发后改名」若要复活需宿主官方支持，不押注。
+- 2026-10-26 落地：五张工单全部完成（commits 853aa32 / 82384f4 / 3278300 / b6ed405 / 591d5db / 1868dea）。十套件 ALL GREEN（host 127 / client 92 / e2e 35）；变红 14/14；锚点 39/39（顺修改名遗留死锚点 `dsh-purge.confirm`）。已重装进 profile（applied）。
+- 2026-10-26 验证边界：宿主半需重启 DSH、客户端半需刷新页面后才生效；真实界面的呈现（设置行、【无工作区】、迷你输入框、目录落盘）未由实现者亲眼验证——待用户验收。Q2 的旧依赖移除按定案在验收后执行（pnpm 日志已再证 rc.3 不兼容警告存在）。
 
 ## Not yet specified
 
