@@ -14,6 +14,7 @@
  *     so no user state is written.
  */
 import { mkdir, writeFile, readdir, readFile, rm, stat } from 'node:fs/promises'
+import { rmSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
@@ -87,6 +88,10 @@ console.log(`real sessions on disk: ${before.dirs.length} dirs, ${before.cache.l
 process.on('exit', () => {
 	try {
 		sweepSyntheticResidue(HOME, TRASH_DIRS)
+		// The projectless e2e root is this suite's own creation, outside the
+		// shared guard's registered areas — sweep it by its marker name here,
+		// on success AND on a half-way throw (this is the exit path).
+		rmSync(join(HOME, `projectless-e2e-${SYNTHETIC_MARKER}`), { recursive: true, force: true })
 	} catch (reason) {
 		console.error('dsh-session-hub: synthetic residue sweep failed', reason)
 	}
@@ -230,6 +235,106 @@ check('cache count is unchanged', after.cache.length === before.cache.length,
 	`${before.cache.length} -> ${after.cache.length}`)
 check('workspace.json is byte-identical', workspaceHashAfter === workspaceHashBefore)
 
+// --- Projectless: the full first-send path against the REAL disk ------------
+// A synthetic root UNDER the temp-style guarded area: the real home itself is
+// guarded, so the root lives beside the synthetic session's project — created
+// here, swept by the marker guard below, and never a user path.
+import { homedir as hd } from 'node:os'
+const PL_ROOT = join(HOME, `projectless-e2e-${SYNTHETIC_MARKER}`)
+const PL_DATE = (() => {
+	const now = new Date()
+	return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+})()
+{
+	const post = (body) => apiRoute.fetch(new Request(`http://127.0.0.1:19387${apiRoute.path}`, {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify(body),
+	}))
+
+	// 1. Configure the root; the response carries it back.
+	const settingsRes = await post({ action: 'settings', projectlessRoot: PL_ROOT })
+	const settingsBody = await settingsRes.json()
+	check('projectless root saved against the real home',
+		settingsRes.status === 200 && settingsBody.settings.projectlessRoot === PL_ROOT,
+		JSON.stringify(settingsBody.settings))
+
+	// 2. Prepare a topic with NO title service in the stub ctx: the fallback
+	// name is the honest answer here and must not block the flow.
+	const topicRes = await post({ action: 'projectlessPrepareTopic', text: 'e2e 首发探针' })
+	const topicBody = await topicRes.json()
+	check('topic preparation degrades to the fallback without a title service',
+		topicRes.status === 200 && topicBody.title !== '' && topicBody.fallback === true,
+		JSON.stringify(topicBody))
+	const TOPIC = topicBody.title
+
+	// 3. Create the directory tree on the real disk.
+	const dirRes = await post({ action: 'projectlessCreateDirectory', root: PL_ROOT, topic: TOPIC })
+	const dirBody = await dirRes.json()
+	const TOPIC_DIR = dirBody.dir
+	check('directory creation returns a real path under the root',
+		dirRes.status === 200 && typeof TOPIC_DIR === 'string' && TOPIC_DIR.startsWith(PL_ROOT),
+		JSON.stringify(dirBody))
+	check('the topic directory physically exists', existsSync(TOPIC_DIR))
+
+	// 4. The "real" session: a synthetic-id session whose cwd is the topic dir.
+	const PL_SESSION = `session-${SYNTHETIC_MARKER}-1111-000000000000`
+	const liveEntriesPl = new Map([[PL_SESSION, {
+		id: PL_SESSION,
+		session: { id: PL_SESSION, header: { id: PL_SESSION, cwd: TOPIC_DIR } },
+		announced: true,
+	}]])
+	const originalSessions = ctx.get
+	ctx.get = (name) => {
+		if (name === 'sessions') {
+			return {
+				get: (id) => (liveEntriesPl.has(id) ? liveEntriesPl.get(id).session : undefined),
+				list: () => [...liveEntriesPl.values()].map((entry) => entry.session),
+				liveEntryFor(session) {
+					const entry = liveEntriesPl.get(session.id)
+					if (entry === undefined) throw new Error('not live')
+					return entry
+				},
+				detachEntered(entry) {
+					if (!liveEntriesPl.has(entry.id)) return
+					liveEntriesPl.delete(entry.id)
+					if (entry.announced) disposed.push(entry.id)
+				},
+				async flush() { /* nothing buffered */ },
+			}
+		}
+		return originalSessions.call(ctx, name)
+	}
+
+	// 5. Delete it: empty working dir → swept, response carries no kept path.
+	const plRes = await call({ sessionId: PL_SESSION })
+	const plBody = await plRes.json()
+	check('deleting the projectless session succeeds',
+		plRes.status === 200 && plBody.ok === true, JSON.stringify(plBody))
+	check('the EMPTY working folder was swept by the delete',
+		plBody.workingDirRemoved === true, JSON.stringify(plBody))
+	check('the topic directory is really gone', !existsSync(TOPIC_DIR))
+	// The date directory keeps standing (other stubs of the day live there).
+	check('the date directory survives', existsSync(join(PL_ROOT, PL_DATE)))
+
+	// 6. A session with bytes in the working folder is NEVER touched.
+	const FULL_DIR = join(PL_ROOT, PL_DATE, 'e2e-full')
+	await mkdir(FULL_DIR, { recursive: true })
+	await writeFile(join(FULL_DIR, 'user-file.txt'), 'precious')
+	const FULL_SESSION = `session-${SYNTHETIC_MARKER}-2222-000000000000`
+	liveEntriesPl.set(FULL_SESSION, {
+		id: FULL_SESSION,
+		session: { id: FULL_SESSION, header: { id: FULL_SESSION, cwd: FULL_DIR } },
+		announced: true,
+	})
+	const fullRes = await call({ sessionId: FULL_SESSION })
+	const fullBody = await fullRes.json()
+	check('deleting a session with a NON-EMPTY working folder succeeds and reports the kept path',
+		fullRes.status === 200 && fullBody.keptWorkingDir === FULL_DIR, JSON.stringify(fullBody))
+	check('the non-empty working folder survives byte for byte',
+		existsSync(join(FULL_DIR, 'user-file.txt')))
+}
+
 // --- Cleanup guard: leave no residue under ANY name a build could have chosen
 //
 // The old form removed the exact paths this test seeded (`TARGET_DIR` and
@@ -243,6 +348,11 @@ check('workspace.json is byte-identical', workspaceHashAfter === workspaceHashBe
 // marker is in the id itself.
 const swept = sweepSyntheticResidue(HOME, TRASH_DIRS)
 if (swept.length > 0) console.log(`(swept ${swept.length} synthetic residue path(s) from the real home)`)
+// The projectless e2e root is this suite's own creation, outside the shared
+// guard's registered areas — remove it HERE, inline, so the assertion below is
+// honest; the exit hook repeats the removal for the throw-half-way path.
+rmSync(join(HOME, `projectless-e2e-${SYNTHETIC_MARKER}`), { recursive: true, force: true })
+check('the synthetic projectless root left no residue', !existsSync(join(HOME, `projectless-e2e-${SYNTHETIC_MARKER}`)))
 for (const dir of TRASH_DIRS) {
 	// Leave no empty trash root behind either: the directory itself is state
 	// this test must not create for the user.

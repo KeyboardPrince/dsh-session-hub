@@ -1,5 +1,9 @@
 Type: task
-Status: ready-for-agent
+Status: claimed
+
+## Comments
+
+- 2026-10-26：完成（commit 见 git log·工单03）。关键事实修正：hero 自己渲染关闭态 chip（含「选择工作区」占位），槽位只负责打开的菜单——接管面比重影原奏更窄。菜单 = 工作区行（委托原生 onPick，选中行打勾）+ 分隔线 + 【无工作区】（点击走 startProjectlessSession：读设置→远程 sessions.create({cwd: 根/日期})→openSession）+ 分隔线 + 添加工作区（官方 remote：directoryPicker.pick + workspaces.create，不走 directoryFlow 镜像——槽镜像随原生注册消亡，remote 是同结果的官方面）。fuse：props 缺 onPick 时工作区行禁用并标注「菜单已降级」，projectless/add 行不受影响；open 时拉取 settings 决定【无工作区】可用态。client-selftest 50→66 全绿。
 Blocked by: 01
 
 # 工作区菜单接管：【无工作区】项

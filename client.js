@@ -1311,25 +1311,26 @@ window.__ModuleLoader__.load({
 		 * user-renamed session, so the name is pinned permanently; the message
 		 * via `binding.session.prompt`. No conversation-internal draft objects.
 		 *
+		 * @param api - the management POST helper (injected, test-substitutable).
 		 * @param ctx - the Client plugin context.
 		 * @param text - the first message's text (non-empty).
 		 * @param model - the selected `{provider, model}` or null for default.
 		 * @returns `{ sessionId }` on full success.
 		 * @throws when a non-degradable step fails; the text stays in the box.
 		 */
-		async function sendFirstProjectlessMessage(ctx, text, model) {
+		async function sendFirstProjectlessMessage(api, ctx, text, model) {
 			// 1. Topic (degradable): provider failure falls back server-side.
-			const prepared = await postApi({
+			const prepared = await api({
 				action: 'projectlessPrepareTopic',
 				text,
 				...(model !== null ? { route: model } : {}),
 			})
 			const topic = typeof prepared?.title === 'string' && prepared.title !== '' ? prepared.title : '未命名会话'
 			// 2. Root + directory (the root setting may have changed since entry).
-			const { settings } = await postApi({ action: 'settings' })
+			const { settings } = await api({ action: 'settings' })
 			const root = typeof settings?.projectlessRoot === 'string' ? settings.projectlessRoot : ''
 			if (root === '') throw new Error('先在设置里配置无项目默认存储路径。')
-			const createdDir = await postApi({ action: 'projectlessCreateDirectory', root, topic })
+			const createdDir = await api({ action: 'projectlessCreateDirectory', root, topic })
 			const dir = createdDir?.dir
 			if (typeof dir !== 'string' || dir === '') throw new Error('目录创建失败。')
 			// 3. The real session, cwd = the topic directory.
@@ -1355,6 +1356,21 @@ window.__ModuleLoader__.load({
 		}
 
 		/**
+		 * Whether an Enter keydown means "send".
+		 *
+		 * A composition session's Enter belongs to the IME (`isComposing`, or
+		 * the legacy `keyCode` 229 some IMEs fire), and Shift+Enter is the
+		 * newline gesture. Table-tested; the composer's onKeyDown defers here.
+		 *
+		 * @param event - the React keyboard event.
+		 * @returns whether the composer should send now.
+		 */
+		function meansSendOnEnter(event) {
+			if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return false
+			return event.key === 'Enter' && !event.shiftKey
+		}
+
+		/**
 		 * The composer seat for a workspace-less blank stub.
 		 *
 		 * `conversation.composer` is a chain: the owner hands every occupant
@@ -1374,9 +1390,26 @@ window.__ModuleLoader__.load({
 		 */
 		function ProjectlessComposer(props) {
 			const { sessionId, session, t, api, ctx, isRootKnown } = props
-			const [text, setText] = useState('')
+			// The draft text: plain local state in production. A store can be
+			// injected (the same pattern the confirmation dialog uses) so tests
+			// can drive the full send loop — production never passes one, and
+			// the two paths are behaviourally identical.
+			const textStore = props.textStore ?? null
+			const [typed, setTyped] = useState('')
+			const text = textStore !== null ? textStore.getSnapshot() : typed
+			const updateText = (next) => {
+				if (textStore !== null) textStore.set(next)
+				else setTyped(next)
+			}
 			const [sending, setSending] = useState(false)
-			const [error, setError] = useState('')
+			const errorStore = props.errorStore ?? null
+			const [typedError, setTypedError] = useState('')
+			const error = errorStore !== null ? errorStore.getSnapshot() : typedError
+			const showError = (message) => {
+				if (errorStore !== null) errorStore.set(message)
+				else setTypedError(message)
+			}
+			const clearError = () => showError('')
 			const [models, setModels] = useState([])
 			const [modelId, setModelId] = useState('')
 
@@ -1403,10 +1436,10 @@ window.__ModuleLoader__.load({
 			const send = async () => {
 				if (sending) return
 				const body = text.trim()
-				if (body === '') { setError(t('composer.empty')); return }
+				if (body === '') { showError(t('composer.empty')); return }
 				const cwd = typeof session?.cwd === 'string' ? session.cwd : undefined
 				if (typeof cwd !== 'string' || typeof isRootKnown !== 'function' || !isRootKnown(cwd)) {
-					setError(t('composer.noRoot'))
+					showError(t('composer.noRoot'))
 					return
 				}
 				const parsedModel = modelId === '' ? null : (() => {
@@ -1416,9 +1449,9 @@ window.__ModuleLoader__.load({
 					} catch { return null }
 				})()
 				setSending(true)
-				setError('')
+				clearError()
 				try {
-					const outcome = await sendFirstProjectlessMessage(ctx, body, parsedModel)
+					const outcome = await sendFirstProjectlessMessage(api, ctx, body, parsedModel)
 					// The stub has served its purpose: the real session exists, the
 					// directory is named, the message lives in the real session.
 					// Retire the stub through the plugin's own delete endpoint, then
@@ -1427,22 +1460,21 @@ window.__ModuleLoader__.load({
 					try {
 						await api({ action: 'delete', sessionId })
 					} catch { /* the stale row reaps itself on a later click */ }
-					setText('')
+					updateText('')
 					await ctx.get('uiWorkspace')?.openSession?.(outcome.sessionId)
 				} catch (reason) {
-					setError(String(reason?.message ?? reason))
+					// The draft SURVIVES a failed send: the user's first words are
+					// the most expensive thing on this screen to lose.
+					showError(String(reason?.message ?? reason))
 				} finally {
 					setSending(false)
 				}
 			}
 
 			const onKeyDown = (event) => {
-				// IME safety: a composition session's Enter belongs to the IME.
-				if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return
-				if (event.key === 'Enter' && !event.shiftKey) {
-					event.preventDefault()
-					void send()
-				}
+				if (!meansSendOnEnter(event)) return
+				event.preventDefault()
+				void send()
 			}
 
 			return h('div', { className: 'dshsessionhub-composer' },
@@ -1451,7 +1483,7 @@ window.__ModuleLoader__.load({
 					value: text,
 					placeholder: sending ? t('composer.sending') : t('composer.placeholder'),
 					disabled: sending,
-					onChange: (event) => { setText(event.target.value); setError('') },
+					onChange: (event) => { updateText(event.target.value); clearError() },
 					onKeyDown,
 				}),
 				h('div', { className: 'dshsessionhub-composer-row' },

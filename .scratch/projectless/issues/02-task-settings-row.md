@@ -1,5 +1,9 @@
 Type: task
-Status: ready-for-agent
+Status: claimed
+
+## Comments
+
+- 2026-10-26：完成，commit 见 git log（工单02）。`settings.general.item` 占用（id `dsh-session-hub.projectless`，order 700）：标题 + 说明 + 路径输入（placeholder「未设置（功能关闭）」）+ 浏览…（directoryPicker 能力探测，缺失则按钮禁用、输入仍可用——fuse）+ 保存（走工单 01 的 settings 动作）。词典 zh/en 各 8 键。client-selftest 40→50 全绿（注册形状、渲染、placeholder、picker 有/无态、保存 wiring、失败不抛出）。渲染态的加载回填依赖真实 React effect，桩内不可驱动，由 host-selftest 的 settings 往返覆盖数据侧。
 Blocked by: 01
 
 # 通用设置行：无项目根目录

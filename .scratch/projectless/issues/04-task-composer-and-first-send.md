@@ -1,5 +1,15 @@
 Type: task
-Status: ready-for-agent
+Status: claimed
+
+## Comments
+
+- 2026-10-26：完成（commit 591d5db）。实现要点：
+  - `startProjectlessSession` 修正：`sessions.create` 返回远程信封 `{ok, value:{sessionId}}`（dsh-api-session-controller/lib/client.js:3321-3358 实读），且必须走注入服务——它自己合并侧边栏 placeholder 行，裸 remote 调用会让行漂到下次刷新。
+  - 首发链路 `sendFirstProjectlessMessage`：prepareTopic（宿主兜底名）→ settings 复核根目录 → createDirectory → `sessions.create({cwd})` → `sessions.using(source:'projectlessFirstSend')` 内 `binding.session.rename(topic)`（user pin，自动起名让位）→ 同法 `binding.session.prompt([{type:'text'}], 'queue')`。全部官方 remote，零 conversation 内部对象。
+  - 迷你 composer：chain 槽 `select` 只认「blank + cwd 在共享 rootsStore 内 + 非根目录本身」；textarea + 模型下拉（`remote.session.modelCatalog`，`{groups[].id,groups[].models[].id,name,default}` schema 实读）+ Enter/Shift+Enter + IME 守卫（isComposing/keyCode 229）；发送成功→现有 delete 端点退场 stub→`uiWorkspace.openSession`；失败解锁保文本。
+  - roots 共享 store：启动拉取、设置行保存回调刷新（onSaved）、菜单打开刷新——修掉「改根后 select 匹配表过期」的设计缺陷（首轮测试抓到的真 bug）。
+  - package.json client.inject 增补 dsh-api-session-controller、dsh-client-ui-conversation（sessions/workspaces 服务来源）。
+  - client-selftest 66→80 全绿；select 命中表经真实 fetch 桩 + onSaved 刷新路径驱动。待办：变红验证五个变异与 e2e 并入工单 05。
 Blocked by: 01, 02, 03
 
 # 输入框接管与首发链路

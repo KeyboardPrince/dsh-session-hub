@@ -1,5 +1,10 @@
 Type: task
-Status: ready-for-agent
+Status: claimed
+
+## Comments
+
+- 2026-10-26：代码与测试完成，commit 853aa32。`settings` 扩展（projectlessRoot + 根历史封顶 20）、`projectlessPrepareTopic`（sessionTitle provider + 兜底名，返回值已 FS 净化，保证目录名=标题）、`projectlessCreateDirectory`（净化/去重 `_N`/配置内根校验）、stub 生命周期（远程 sessions.create 复用、现有 delete 端点退场）、叶子清扫（空则清/非空保留报路径/日期目录永不清）、清根清扫（live store ∪ 持久化双来源候选，磁盘有字节者永不销毁）。host-selftest 109→127 全绿，run-all ALL GREEN。实现期修正一处测试缺陷：首轮把夹具根设到了真实磁盘 E:\WorkBuddy，残留已逐项核实并清除，现全部夹具在临时 home 内。变红验证按计划并入工单 05 批量执行。
+- 2026-10-26：核查事实并入（4f18bbb5）——prepareTopic 走 sessionTitle provider.generate（合成单消息 transcript，20s 超时）；标题绑定定案 session.rename（user pin，自动起名让位）。
 
 # 宿主端点与占位会话生命周期
 

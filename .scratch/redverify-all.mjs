@@ -139,8 +139,8 @@ export const MUTATIONS = [
 		to: `${T}${T}${T}${T}${T}${T}if (false) {`, suites: [CLIENT] },
 	// --- Client: the settings page is gone -----------------------------------
 	{ what: 'settings.section 页又回来了', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}name: 'shell.overlay',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
-		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-purge.confirm',`,
+		from: `${T}${T}${T}${T}${T}name: 'shell.overlay',\n${T}${T}${T}${T}${T}id: 'dsh-session-hub.confirm',`,
+		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-session-hub.confirm',`,
 		suites: [CLIENT] },
 ]
 

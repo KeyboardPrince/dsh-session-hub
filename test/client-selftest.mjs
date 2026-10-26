@@ -549,20 +549,20 @@ check('select declines a bare-root cwd (not inside)',
 	check('composition Enter does not send', typeof textarea.props.onKeyDown === 'function')
 }
 {
-	// Full first-send wiring against stub services.
+	// Full first-send wiring against stub services: text comes from the injected
+	// store (the dialog's store pattern), so the whole loop is drivable.
 	const sentPrompt = []
 	const renamed = []
 	const deleted = []
 	const opened = []
+	let createFails = false
 	const injected = composerEntry.options.inject()
-	let stage = 0
 	const failingCtx = {
 		get: (name) => {
 			if (name === 'sessions') {
 				return {
 					create: async () => {
-						if (stage === 0) throw new Error('目录创建失败')
-						stage = 1
+						if (createFails) throw new Error('会话创建失败')
 						return { ok: true, value: { sessionId: 'session-real' } }
 					},
 					using: async (_id, _opts, operation) => {
@@ -585,23 +585,17 @@ check('select declines a bare-root cwd (not inside)',
 			session: { modelCatalog: async () => ({ ok: true, value: { groups: [], default: { provider: 'p', model: 'm' } } }) },
 		},
 	}
-	// Override the injected ctx with a stub whose `create` fails only when the
-	// directory step was skipped (the composer always runs prepare first, so we
-	// simulate by letting the api stub fail the directory action).
 	const apiStub = async (body) => {
 		if (body.action === 'settings') {
 			return { ok: true, settings: { projectlessRoot: 'E:\\WorkBuddy', projectlessRoots: [] } }
 		}
-		if (body.action === 'projectlessPrepareTopic') {
-			return { ok: true, title: '测试话题' }
-		}
-		if (body.action === 'projectlessCreateDirectory') {
-			if (body.topic === '测试话题') return { ok: true, dir: 'E:\\WorkBuddy\\2026-10-26\\测试话题' }
-			throw new Error('目录创建失败')
-		}
+		if (body.action === 'projectlessPrepareTopic') return { ok: true, title: '测试话题' }
+		if (body.action === 'projectlessCreateDirectory') return { ok: true, dir: 'E:\\WorkBuddy\\2026-10-26\\测试话题' }
 		if (body.action === 'delete') { deleted.push(body.sessionId); return { ok: true } }
 		throw new Error('unexpected action ' + body.action)
 	}
+	const textStore = { value: '', getSnapshot: () => textStore.value, set: (v) => { textStore.value = v } }
+	const errorStore = { value: '', getSnapshot: () => errorStore.value, set: (v) => { errorStore.value = v } }
 	const props = {
 		sessionId: 'session-stub',
 		session: { blank: true, cwd: 'E:\\WorkBuddy\\2026-10-26' },
@@ -609,20 +603,89 @@ check('select declines a bare-root cwd (not inside)',
 		api: apiStub,
 		ctx: failingCtx,
 		isRootKnown: () => true,
+		textStore,
+		errorStore,
 	}
-	const tree = composerEntry.component(props)
-	const host = walk(tree)
-	const textarea = host.find((el) => el.type === 'textarea')
-	// Type the message through onChange (the stub useState returns the initial
-	// '' — the local stub stores writes at the slot index, so this works only
-	// if we patch the setter; instead drive `send` via the button and let the
-	// empty-text guard fire).
-	const send = host.filter((el) => el.type === 'button').find((el) => el.props?.children === '发送')
-	await send.props.onClick()
+	const render = () => walk(composerEntry.component(props))
+	const clickSend = async () => {
+		const send = render().filter((el) => el.type === 'button').find((el) => el.props?.children === '发送')
+		await send.props.onClick()
+		for (let i = 0; i < 6; i++) await new Promise((resolve2) => setTimeout(resolve2, 0))
+	}
+
+	// Empty draft: refused locally, nothing sent, nothing deleted.
+	await clickSend()
 	check('an empty first message is refused locally', JSON.stringify(sentPrompt) === '[]',
 		JSON.stringify(sentPrompt))
 	check('no stub deletion happened for an empty message', JSON.stringify(deleted) === '[]',
 		JSON.stringify(deleted))
+
+	// The happy path: topic → dir → create → rename → prompt → stub retired →
+	// navigate. The rename lands BEFORE the prompt (title pin precedes send).
+	textStore.set('帮我写个排序算法')
+	await clickSend()
+	check('the full first-send loop sends exactly one prompt',
+		JSON.stringify(sentPrompt) === '[[{"type":"text","text":"帮我写个排序算法"}]]', JSON.stringify(sentPrompt))
+	check('the topic rename precedes the prompt and uses the topic title',
+		JSON.stringify(renamed) === '["测试话题"]', JSON.stringify(renamed))
+	check('the stub is retired through the delete endpoint',
+		JSON.stringify(deleted) === '["session-stub"]', JSON.stringify(deleted))
+	check('the view navigates to the real session', JSON.stringify(opened) === '["session-real"]',
+		JSON.stringify(opened))
+	check('the draft clears after a successful send', textStore.value === '', String(textStore.value))
+
+	// A failure must not clear the draft nor retire the stub.
+	textStore.set('第二轮的草稿')
+	createFails = true
+	deleted.length = 0
+	await clickSend()
+	check('a failed send keeps the draft in the box', textStore.value === '第二轮的草稿',
+		String(textStore.value))
+	check('a failed send never retires the stub', JSON.stringify(deleted) === '[]',
+		JSON.stringify(deleted))
+	check('a failed send surfaces the host message',
+		errorStore.value.includes('会话创建失败')
+		&& render().some((el) => el.type === 'div' && el.props?.className === 'dshsessionhub-error'),
+		String(errorStore.value))
+}
+{
+	// IME safety through the real keydown path.
+	const events = []
+	const injected = composerEntry.options.inject()
+	const textStore = { value: '', getSnapshot: () => '', set: () => {} }
+	const tree = composerEntry.component({
+		sessionId: 'session-stub',
+		session: { blank: true, cwd: 'E:\\WorkBuddy\\2026-10-26' },
+		t,
+		...injected,
+		textStore,
+		ctx: { get: () => undefined, remote: { session: { modelCatalog: async () => ({ ok: true, value: { groups: [], default: { provider: 'p', model: 'm' } } }) } } },
+	})
+	const textarea = walk(tree).find((el) => el.type === 'textarea')
+	// Composition Enter: swallowed.
+	textarea.props.onKeyDown({
+		key: 'Enter', shiftKey: false, preventDefault: () => events.push('pd'),
+		nativeEvent: { isComposing: true },
+	})
+	check('composition Enter does not send', events.length === 0, JSON.stringify(events))
+	// Legacy IME keyCode 229: swallowed.
+	textarea.props.onKeyDown({
+		key: 'Enter', shiftKey: false, preventDefault: () => events.push('pd'),
+		nativeEvent: { isComposing: false }, keyCode: 229,
+	})
+	check('legacy keyCode 229 does not send', events.length === 0, JSON.stringify(events))
+	// Plain Enter: prevented (which is the send trigger).
+	textarea.props.onKeyDown({
+		key: 'Enter', shiftKey: false, preventDefault: () => events.push('pd'),
+		nativeEvent: { isComposing: false },
+	})
+	check('a plain Enter triggers send (preventDefault ran)', events.includes('pd'), JSON.stringify(events))
+	// Shift+Enter: newline, no send.
+	textarea.props.onKeyDown({
+		key: 'Enter', shiftKey: true, preventDefault: () => events.push('pd2'),
+		nativeEvent: { isComposing: false },
+	})
+	check('Shift+Enter inserts a newline instead of sending', !events.includes('pd2'), JSON.stringify(events))
 }
 {
 	// modelCatalog wiring: the select receives the default model preselected.
