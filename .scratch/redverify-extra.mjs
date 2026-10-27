@@ -23,9 +23,6 @@ function runSuite(file) {
 const SERVICE = 'test/service-contract-check.mjs'
 const CATALOG = 'test/catalog-refresh-check.mjs'
 const VIS = 'test/delete-visibility-check.mjs'
-const HOST = 'test/host-selftest.mjs'
-const CLIENT = 'test/client-selftest.mjs'
-const E2E = 'test/e2e-real-home.mjs'
 
 export const MUTATIONS = [
 	{ what: '改回先归档（把归档当隐藏手段）', file: 'index.js',
@@ -44,47 +41,6 @@ export const MUTATIONS = [
 		from: `${T}${T}${T}sessions?.handleSessionRemoved?.(sessionId)`,
 		to: `${T}${T}${T}void sessions`,
 		suites: [CATALOG, VIS] },
-	// ---- projectless（无项目会话）变红清单 ----
-	{ what: '无项目：清扫删掉非空工作目录（字节销毁）', file: 'index.js',
-		from: `${T}if (hasContent) { skipped += 1; continue }`,
-		to: `${T}if (hasContent) { skipped += 1 }`,
-		suites: [HOST] },
-	{ what: '无项目：把日期目录当叶子清掉', file: 'index.js',
-		from: `${T}if (segments.length === 2 && /^\\d{4}-\\d{2}-\\d{2}$/.test(segments[0])) {`,
-		to: `${T}if (segments.length >= 1 && /^\\d{4}-\\d{2}-\\d{2}$/.test(segments[0])) {`,
-		suites: [HOST] },
-	{ what: '无项目：目录去重后缀缺失（同话题同目录）', file: 'index.js',
-		from: `${T}for (let n = 2; await exists(candidate); n++) {`,
-		to: `${T}for (let n = 2; false; n++) {`,
-		suites: [HOST] },
-	{ what: '无项目：清根不扫残留 stub', file: 'index.js',
-		from: `${T}${T}${T}${T}if (next === '' && previous !== '') {`,
-		to: `${T}${T}${T}${T}if (false && next === '' && previous !== '') {`,
-		suites: [HOST] },
-	{ what: '无项目：根目录成员校验缺失（任意 mkdir）', file: 'index.js',
-		from: `${T}if (!configured) {`,
-		to: `${T}if (false) {`,
-		suites: [HOST] },
-	{ what: '无项目：composer 组词回车直接发送', file: 'client.js',
-		from: `${T}${T}if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return false`,
-		to: `${T}${T}void 0`,
-		suites: [CLIENT] },
-	{ what: '无项目：select 丢「未挂工作区」条件外的根目录匹配', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}return rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd))`,
-		to: `${T}${T}${T}${T}${T}return true`,
-		suites: [CLIENT] },
-	{ what: '无项目：首发成功不退场 stub', file: 'client.js',
-		from: `${T}${T}${T}${T}${T}await api({ action: 'delete', sessionId })`,
-		to: `${T}${T}${T}${T}${T}void api`,
-		suites: [CLIENT] },
-	{ what: '无项目：失败后误清输入文本', file: 'client.js',
-		from: "} catch { /* the stale row reaps itself on a later click */ }\n\t\t\t\t\tupdateText('')",
-		to: "} catch { /* the stale row reaps itself on a later click */ }",
-		suites: [CLIENT] },
-	{ what: '无项目：e2e 空工作目录不清（keptWorkingDir 误报）', file: 'index.js',
-		from: `${T}try {\n${T}${T}await rmdir(cwd)\n${T}${T}return { workingDirRemoved: true }`,
-		to: `${T}try {\n${T}${T}return { keptWorkingDir: cwd }\n${T}${T}await rmdir(cwd)\n${T}${T}return { workingDirRemoved: true }`,
-		suites: [E2E] },
 ]
 
 // Run only when invoked directly: check-anchors.mjs imports this module for

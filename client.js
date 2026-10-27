@@ -36,8 +36,6 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-session-hub.delete'
-		/** Host management route: the closed action set behind the settings UI. */
-		const API_ROUTE = 'api/dsh-session-hub.api'
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -69,16 +67,6 @@ window.__ModuleLoader__.load({
 				},
 			}
 		}
-
-		/**
-		 * Stable empty snapshot for the workspaces list.
-		 *
-		 * `useSyncExternalStore` compares snapshots by identity: returning a fresh
-		 * `{ items: [], … }` literal from `getSnapshot` makes every render look
-		 * like a change and re-renders forever (React error #185). One shared
-		 * frozen object keeps the fallback referentially stable.
-		 */
-		const EMPTY_WORKSPACES_SNAPSHOT = Object.freeze({ items: [], phase: 'pending' })
 
 		// ---------------------------------------------------------------------
 		// Icons (authored from the primitives' own path data)
@@ -114,40 +102,6 @@ window.__ModuleLoader__.load({
 			return icon16([
 				h('path', { key: 0, d: 'M2.5 2.5L13.5 13.5', stroke: 'currentColor' }),
 				h('path', { key: 1, d: 'M13.5 2.5L2.5 13.5', stroke: 'currentColor' }),
-			])
-		}
-
-		/** Folder glyph for workspace rows. */
-		function FolderIcon() {
-			return icon16([
-				h('path', {
-					key: 0,
-					d: 'M1.5 4.2c0-.55.45-1 1-1h3.1c.3 0 .58.13.77.36l1 1.24h4.63c.55 0 1 .45 1 1v6c0 .55-.45 1-1 1h-9.5c-.55 0-1-.45-1-1V4.2z',
-					stroke: 'currentColor',
-				}),
-			])
-		}
-
-		/** Plus glyph for the add-workspace row. */
-		function PlusIcon() {
-			return icon16([
-				h('path', { key: 0, d: 'M8 3v10', stroke: 'currentColor' }),
-				h('path', { key: 1, d: 'M3 8h10', stroke: 'currentColor' }),
-			])
-		}
-
-		/** Slashed-circle glyph: a workspace-less session. */
-		function NoWorkspaceIcon() {
-			return icon16([
-				h('path', { key: 0, d: 'M8 1.5a6.5 6.5 0 100 13 6.5 6.5 0 000-13z', stroke: 'currentColor' }),
-				h('path', { key: 1, d: 'M3.6 12.4l8.8-8.8', stroke: 'currentColor' }),
-			])
-		}
-
-		/** Check glyph for the selected workspace row. */
-		function CheckIcon() {
-			return icon16([
-				h('path', { key: 0, d: 'M3 8.5l3.2 3.2L13 5', stroke: 'currentColor' }),
 			])
 		}
 
@@ -630,88 +584,6 @@ window.__ModuleLoader__.load({
   color: var(--dshsessionhub-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
 }
-.dshsessionhub-settings {
-  display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px 0;
-}
-.dshsessionhub-settings-title {
-  font-size: 14px; line-height: 20px; color: var(--dsw-alias-label-primary);
-}
-.dshsessionhub-settings-desc {
-  font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary);
-}
-.dshsessionhub-settings-controls {
-  display: flex; align-items: center; gap: 8px; min-width: 0;
-}
-.dshsessionhub-settings-input {
-  box-sizing: border-box; flex: 1; min-width: 0; height: 36px; padding: 0 10px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md, 12px);
-  background: transparent; color: var(--dsw-alias-label-primary);
-  font-size: 13px; line-height: 20px;
-}
-.dshsessionhub-settings-input:focus {
-  outline: none;
-  border-color: var(--dsw-alias-border-l5, var(--dsw-alias-border-l3));
-}
-.dshsessionhub-settings-input::placeholder {
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
-}
-.dshsessionhub-menu {
-  box-sizing: border-box; position: fixed; z-index: 1000;
-  display: flex; flex-direction: column; min-width: 0; padding: 4px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-surface-primary, var(--dsw-alias-bg-primary, #1a1a1a));
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
-  max-height: 60vh; overflow-y: auto;
-}
-.dshsessionhub-menu-item {
-  box-sizing: border-box; display: flex; align-items: center; gap: 8px;
-  width: 100%; padding: 8px 10px; border: 0; border-radius: 8px;
-  cursor: pointer; background: transparent; text-align: left;
-  font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary);
-}
-.dshsessionhub-menu-item:hover:not(:disabled) { background: var(--dsw-alias-interactive-bg-hover); }
-.dshsessionhub-menu-item:disabled { cursor: not-allowed; opacity: 0.4; }
-.dshsessionhub-menu-icon { display: inline-flex; flex: none; color: var(--dsw-alias-label-secondary); }
-.dshsessionhub-menu-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dshsessionhub-menu-check { display: inline-flex; flex: none; color: var(--dsw-alias-state-success-primary, var(--dsw-alias-label-primary)); }
-.dshsessionhub-menu-separator { height: 0.5px; margin: 4px 6px; background: var(--dsw-alias-border-l3); flex: none; }
-.dshsessionhub-menu-status {
-  margin: 4px 6px; font-size: 12px; line-height: 18px; color: var(--dsw-alias-label-secondary);
-}
-.dshsessionhub-composer {
-  display: flex; flex-direction: column; gap: 8px; min-width: 0;
-  padding: 12px; border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-surface-primary, transparent);
-}
-.dshsessionhub-composer-textarea {
-  box-sizing: border-box; width: 100%; min-height: 72px; max-height: 240px;
-  padding: 8px 10px; resize: vertical;
-  border: 0; background: transparent; color: var(--dsw-alias-label-primary);
-  font: inherit; font-size: 14px; line-height: 22px;
-}
-.dshsessionhub-composer-textarea:focus { outline: none; }
-.dshsessionhub-composer-textarea::placeholder {
-  color: var(--dsw-alias-label-tertiary, var(--dsw-alias-label-secondary));
-}
-.dshsessionhub-composer-row {
-  display: flex; align-items: center; gap: 8px; min-width: 0;
-}
-.dshsessionhub-composer-select {
-  box-sizing: border-box; max-width: 220px; height: 32px; padding: 0 6px;
-  border: 0.5px solid var(--dsw-alias-border-l3);
-  border-radius: 8px; background: transparent;
-  color: var(--dsw-alias-label-secondary); font-size: 12px;
-}
-.dshsessionhub-composer-spacer { flex: 1 1 auto; }
-.dshsessionhub-composer-send {
-  border: 0; border-radius: 8px; cursor: pointer; height: 32px; padding: 0 14px;
-  font-size: 13px; color: var(--dsw-alias-label-primary, #fff);
-  background: var(--dsw-alias-state-business-primary, var(--dsw-alias-label-primary));
-}
-.dshsessionhub-composer-send:disabled { cursor: not-allowed; opacity: 0.4; }
 `
 
 		/** Dictionary for both shipped locales. */
@@ -729,33 +601,6 @@ window.__ModuleLoader__.load({
 				'notice.action': '知道了',
 				'cancel': '取消',
 				'close': '关闭',
-				'projectless.title': '无项目会话',
-				'projectless.desc': '为没有工作区的会话指定默认存储路径；发送第一句话时会在其中按「日期/会话名」自动建立目录。留空＝功能关闭。',
-				'projectless.browse': '浏览…',
-				'projectless.save': '保存',
-				'projectless.saving': '保存中…',
-				'projectless.saved': '已保存',
-				'projectless.off': '未设置（功能关闭）',
-				'projectless.pickUnavailable': '此环境没有目录选择器，请直接输入路径',
-				'picker.loading': '工作区列表加载中…',
-				'picker.empty': '还没有工作区',
-				'picker.add': '添加工作区…',
-				'picker.projectless': '无工作区',
-				'picker.projectlessBusy': '正在创建会话…',
-				'picker.projectlessOff': '先在设置里配置默认存储路径',
-				'picker.defaultName': '工作区',
-				'picker.failedPrefix': '失败：',
-				'picker.degraded': '菜单已降级：工作区切换暂不可用',
-				'picker.needRoot': '先在设置里配置无项目默认存储路径。',
-				'picker.createFailed': '会话创建失败。',
-				'picker.pickUnavailable': '此环境没有目录选择器。',
-				'picker.workspaceCreateFailed': '工作区创建失败。',
-				'composer.placeholder': '向无项目会话发送第一句话…',
-				'composer.send': '发送',
-				'composer.sending': '正在创建会话…',
-				'composer.empty': '先输入第一句话。',
-				'composer.model': '模型',
-				'composer.noRoot': '找不到会话所属的无项目根目录，请重新从菜单进入。',
 			},
 			en: {
 				'menu.deleteSession': 'Delete session',
@@ -770,33 +615,6 @@ window.__ModuleLoader__.load({
 				'notice.action': 'Got it',
 				'cancel': 'Cancel',
 				'close': 'Close',
-				'projectless.title': 'Projectless sessions',
-				'projectless.desc': 'Pick a default storage path for workspace-less sessions; the first send creates "<date>/<topic>" inside it. Empty = the feature is off.',
-				'projectless.browse': 'Browse…',
-				'projectless.save': 'Save',
-				'projectless.saving': 'Saving…',
-				'projectless.saved': 'Saved',
-				'projectless.off': 'Not set (feature off)',
-				'projectless.pickUnavailable': 'No directory picker in this environment; type the path instead',
-				'picker.loading': 'Loading workspaces…',
-				'picker.empty': 'No workspaces yet',
-				'picker.add': 'Add workspace…',
-				'picker.projectless': 'No workspace',
-				'picker.projectlessBusy': 'Creating session…',
-				'picker.projectlessOff': 'Configure the default storage path in Settings first',
-				'picker.defaultName': 'Workspace',
-				'picker.failedPrefix': 'Failed: ',
-				'picker.degraded': 'Menu degraded: workspace switching is unavailable',
-				'picker.needRoot': 'Configure the projectless storage path in Settings first.',
-				'picker.createFailed': 'Session creation failed.',
-				'picker.pickUnavailable': 'No directory picker in this environment.',
-				'picker.workspaceCreateFailed': 'Workspace creation failed.',
-				'composer.placeholder': 'Send the first message to a workspace-less session…',
-				'composer.send': 'Send',
-				'composer.sending': 'Creating session…',
-				'composer.empty': 'Type the first message first.',
-				'composer.model': 'Model',
-				'composer.noRoot': 'Cannot tell which projectless root owns this session; re-enter from the menu.',
 			},
 		}
 
@@ -856,7 +674,7 @@ window.__ModuleLoader__.load({
 			const ids = Array.isArray(snapshot?.ids) ? snapshot.ids : []
 			const byId = snapshot?.byId ?? {}
 			// The archive set lives on the workspaces service, not the catalog.
-			const archived = new Set(serviceOrNull(ctx, 'workspaces', 'list')?.list?.getSnapshot?.()?.archivedSessionIds ?? [])
+			const archived = new Set(ctx.get('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds ?? [])
 			const others = ids.filter((id) => id !== sessionId && byId[id] !== undefined && !archived.has(id))
 			const cwd = byId[sessionId]?.cwd
 			return others.find((id) => byId[id].blank !== true && cwd !== undefined && byId[id].cwd === cwd)
@@ -914,8 +732,8 @@ window.__ModuleLoader__.load({
 		 */
 		async function settleAfterDelete(ctx, sessionId, result) {
 			try {
-				const sessions = serviceOrNull(ctx, 'sessions', 'list')
-				const uiWorkspace = serviceOrNull(ctx, 'uiWorkspace', 'openSession')
+				const sessions = ctx.get('sessions')
+				const uiWorkspace = ctx.get('uiWorkspace')
 				const row = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
 				if ((row?.retainedBy?.mainView ?? 0) > 0) {
 					const replacement = replacementFor(ctx, sessions, sessionId)
@@ -987,640 +805,7 @@ window.__ModuleLoader__.load({
 		 * @returns whether the id has left the catalog.
 		 */
 		function rowIsGone(ctx, sessionId) {
-			return serviceOrNull(ctx, 'sessions', 'list')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
-		}
-
-		/**
-		 * POST one management body to the multiplexed management route. Same
-		 * Connection fence as `requestPurge`, same document-relative base.
-		 *
-		 * @param body - the action name and its validated fields.
-		 * @returns the Host's `{ok: true, ...}` payload.
-		 * @throws with the Host's own message on refusal.
-		 */
-		async function postApi(body) {
-			let response
-			try {
-				response = await fetch(API_ROUTE, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify(body),
-				})
-			} catch (reason) {
-				throw new Error('无法连接到 Harness 主进程：' + String(reason?.message ?? reason))
-			}
-			let payload = null
-			try {
-				payload = await response.json()
-			} catch {
-				// Fall through to the status-based message below.
-			}
-			if (payload !== null && payload.ok === true) return payload
-			const message = typeof payload?.message === 'string' && payload.message !== ''
-				? payload.message
-				: `请求失败（HTTP ${response.status}）`
-			throw new Error(message)
-		}
-
-		/**
-		 * Report a Client-side failure to the Host so it outlives the process.
-		 *
-		 * The browser half has no filesystem, and the boot screen prints only
-		 * the entry state — never the error text — so a throw in `apply` leaves
-		 * nothing to diagnose. Posting it through the management route is the
-		 * one channel that reaches disk (`<dsh home>/session-hub/client-errors.log`).
-		 *
-		 * Never throws: a failing report must not become a second failure.
-		 *
-		 * @param where - short label naming the failing step.
-		 * @param error - whatever was thrown.
-		 */
-		/**
-		 * Resolve a composed service by its registered name, or null.
-		 *
-		 * `ctx.get()` itself only looks the name up in the service store, so the
-		 * call does not need the name to be declared in `inject`. What DOES throw
-		 * is reading a namespace child off the result: the Client context wraps
-		 * every service value in a traceable proxy whose `get` trap rewrites
-		 * `remote.directoryPicker` into the FLAT service name `remote.directoryPicker`
-		 * and then re-reads it through the inject gate. Optional chaining cannot
-		 * stop that, because the throw happens inside the property read itself.
-		 *
-		 * So callers use `subService()` below for namespaced children, and this
-		 * one for names the composition registers at the top level.
-		 *
-		 * @param ctx - the Client plugin context.
-		 * @param name - the registered service name.
-		 * @param probeKey - one key the service is expected to expose.
-		 * @returns the service, or null when it is absent or gated.
-		 */
-		function serviceOrNull(ctx, name, probeKey) {
-			try {
-				const service = ctx.get(name)
-				if (service === null || service === undefined) return null
-				if (probeKey !== undefined) void service[probeKey]
-				return service
-			} catch {
-				return null
-			}
-		}
-
-		/**
-		 * Read a namespaced service child (`parent.child`), whichever way the
-		 * composition exposes it.
-		 *
-		 * The flat name (`remote.directoryPicker`) is a real entry in the service
-		 * store, so resolving it directly never trips the inject gate. Walking
-		 * the parent (`ctx.get('remote').directoryPicker`) does. Try the flat
-		 * name first and only then fall back to the parent object, which is the
-		 * shape a differently-composed build may expose.
-		 *
-		 * @param ctx - the Client plugin context.
-		 * @param parent - the parent namespace name.
-		 * @param child - the child key.
-		 * @returns the child service, or null when neither route yields one.
-		 */
-		function subService(ctx, parent, child) {
-			const flat = serviceOrNull(ctx, `${parent}.${child}`)
-			if (flat !== null) return flat
-			const container = serviceOrNull(ctx, parent)
-			if (container !== null) {
-				try {
-					const nested = container[child]
-					if (nested !== null && nested !== undefined) return nested
-				} catch {
-					// The traceable proxy refused the rewrite; try the raw property.
-				}
-			}
-			// Last resort: a composition (or a test harness) that exposes the
-			// namespace as a plain context property instead of a service.
-			try {
-				return ctx?.[parent]?.[child] ?? null
-			} catch {
-				return null
-			}
-		}
-
-		function reportClientFailure(where, error) {
-			const message = String(error?.message ?? error)
-			const stack = typeof error?.stack === 'string' ? error.stack : ''
-			try {
-				console.error('[dsh-session-hub] ' + where, error)
-			} catch {
-				// A hostile console is not worth failing over.
-			}
-			try {
-				void fetch(API_ROUTE, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json' },
-					body: JSON.stringify({
-						action: 'client-error',
-						where,
-						message,
-						stack,
-						ua: typeof navigator === 'undefined' ? '' : navigator.userAgent,
-					}),
-				}).catch(() => {})
-			} catch {
-				// Same here: fire-and-forget by design.
-			}
-		}
-
-		/**
-		 * The General-settings row: the projectless root (empty = feature off).
-		 *
-		 * A plain controlled input plus the harness directory picker, saved
-		 * through the management route. The picker is optional: where the
-		 * remote namespace is not composed, the browse button disables itself
-		 * and the input still works — a missing capability must not take the
-		 * whole setting down.
-		 *
-		 * @param props.t - the locale translator for this namespace.
-		 * @param props.api - the management POST helper.
-		 * @param props.picker - `() => Promise<string|null>` or null.
-		 * @returns the row.
-		 */
-		function ProjectlessSettingsRow({ t, api, picker, onSaved }) {
-			const [draft, setDraft] = useState('')
-			const [loaded, setLoaded] = useState(false)
-			const [saving, setSaving] = useState(false)
-			const [notice, setNotice] = useState('')
-			const [error, setError] = useState('')
-
-			useLayoutEffect(() => {
-				let alive = true
-				api({ action: 'settings' }).then((payload) => {
-					if (!alive) return
-					const root = payload?.settings?.projectlessRoot
-					if (typeof root === 'string') setDraft(root)
-					setLoaded(true)
-				}).catch((reason) => {
-					if (!alive) return
-					setError(String(reason?.message ?? reason))
-					setLoaded(true)
-				})
-				return () => { alive = false }
-			}, [api])
-
-			const save = async () => {
-				setSaving(true)
-				setNotice('')
-				setError('')
-				try {
-					const payload = await api({ action: 'settings', projectlessRoot: draft.trim() })
-					if (typeof payload?.settings?.projectlessRoot === 'string') setDraft(payload.settings.projectlessRoot)
-					setNotice(t('projectless.saved'))
-					// A saved root must reach the composer's match list immediately.
-					if (typeof onSaved === 'function') onSaved()
-				} catch (reason) {
-					setError(String(reason?.message ?? reason))
-				} finally {
-					setSaving(false)
-				}
-			}
-
-			const browse = async () => {
-				setNotice('')
-				setError('')
-				try {
-					const picked = await picker()
-					if (typeof picked === 'string' && picked !== '') setDraft(picked)
-				} catch (reason) {
-					setError(String(reason?.message ?? reason))
-				}
-			}
-
-			return h('div', { className: 'dshsessionhub-settings' },
-				h('div', { className: 'dshsessionhub-settings-title' }, t('projectless.title')),
-				h('div', { className: 'dshsessionhub-settings-desc' }, t('projectless.desc')),
-				h('div', { className: 'dshsessionhub-settings-controls' },
-					h('input', {
-						className: 'dshsessionhub-settings-input',
-						value: draft,
-						placeholder: t('projectless.off'),
-						spellCheck: false,
-						onChange: (event) => { setDraft(event.target.value); setNotice('') },
-					}),
-					h('button', {
-						className: 'dshsessionhub-button',
-						disabled: typeof picker !== 'function',
-						title: typeof picker === 'function' ? undefined : t('projectless.pickUnavailable'),
-						onClick: () => { void browse() },
-					}, t('projectless.browse')),
-					h('button', {
-						className: 'dshsessionhub-button',
-						disabled: saving || !loaded,
-						onClick: () => { void save() },
-					}, saving ? t('projectless.saving') : t('projectless.save')),
-				),
-				error !== '' && h('div', { className: 'dshsessionhub-error' }, error),
-				error === '' && notice !== '' && h('div', { className: 'dshsessionhub-status' }, notice),
-			)
-		}
-
-		/** The local calendar date as `YYYY-MM-DD` (mirrors the Host half). */
-		function localDateString(now = new Date()) {
-			const month = String(now.getMonth() + 1).padStart(2, '0')
-			const day = String(now.getDate()).padStart(2, '0')
-			return `${now.getFullYear()}-${month}-${day}`
-		}
-
-		/**
-		 * Start one projectless session.
-		 *
-		 * Creates (or reuses — the Host's create reuses a same-cwd blank) the
-		 * day's blank stub bound to `<root>/<date>` and opens it. The first-send
-		 * interception lives in the composer seat; this only gets the user into
-		 * a typeable, workspace-less blank page.
-		 *
-		 * @param ctx - the Client plugin context.
-		 * @returns the stub's session id.
-		 * @throws with a user-facing message when the feature is off or the
-		 *   creation fails.
-		 */
-		async function startProjectlessSession(ctx) {
-			const { settings } = await postApi({ action: 'settings' })
-			const root = typeof settings?.projectlessRoot === 'string' ? settings.projectlessRoot : ''
-			if (root === '') throw new Error('先在设置里配置无项目默认存储路径。')
-			const cwd = `${root.replace(/[\\/]+$/, '')}\\${localDateString()}`
-			// The shipped `create` returns the remote ENVELOPE `{ok, value:{sessionId}}`
-			// (dsh-api-session-controller/lib/client.js:3321-3358) and merges the
-			// sidebar placeholder row itself — creating through the raw remote here
-			// would skip that merge and strand the row until the next refresh.
-			const sessions = serviceOrNull(ctx, 'sessions', 'list')
-			const result = await sessions?.create?.({ cwd })
-			if (!result?.ok) throw new Error(result?.error?.message ?? '会话创建失败。')
-			const sessionId = result.value?.sessionId
-			if (typeof sessionId !== 'string' || sessionId === '') throw new Error('会话创建失败。')
-			await serviceOrNull(ctx, 'uiWorkspace', 'openSession')?.openSession?.(sessionId)
-			return sessionId
-		}
-
-		/**
-		 * The workspace pick menu, re-owned.
-		 *
-		 * The hero keeps rendering its own chip and passes this seat only the
-		 * OPEN menu (`{open, anchorRef, selectedId, onPick, onClose}`), so the
-		 * takeover is narrower than it looks: workspace rows delegate to the
-		 * handed-in `onPick` unchanged, add-workspace goes through the official
-		 * remotes (`directoryPicker.pick` + `workspaces.create`), and the new
-		 * 【无工作区】 row starts the projectless flow. No function
-		 * fingerprints, no core overwrites — and if the owner's prop shape ever
-		 * changes, the workspace rows stop delegating while the projectless row
-		 * keeps working (the fuse).
-		 *
-		 * @param props.open - whether the hero wants the menu visible.
-		 * @param props.anchorRef - the chip element, for positioning.
-		 * @param props.selectedId - the currently attached workspace id.
-		 * @param props.onPick - the owner's own pick callback.
-		 * @param props.onClose - the owner's close callback.
-		 * @param props.t - the locale translator.
-		 * @param props.workspaces - the `workspaces` service (may be absent).
-		 * @param props.api - the management POST helper.
-		 * @param props.onProjectless - starts the projectless flow.
-		 * @param props.createAndPick - creates a workspace from a picked folder.
-		 * @returns the menu, or null when closed.
-		 */
-		function ProjectlessWorkspaceMenu(props) {
-			const { open, anchorRef, selectedId, onPick, onClose, t, workspaces, api, onProjectless, createAndPick } = props
-			const list = workspaces?.list
-			const snapshot = useSyncExternalStore(
-				(callback) => list?.subscribe?.(callback) ?? (() => {}),
-				() => list?.getSnapshot?.() ?? EMPTY_WORKSPACES_SNAPSHOT,
-			)
-			const [status, setStatus] = useState('')
-			const [busy, setBusy] = useState(false)
-			const [rootConfigured, setRootConfigured] = useState(false)
-
-			useLayoutEffect(() => {
-				if (open !== true) return undefined
-				let alive = true
-				api({ action: 'settings' }).then((payload) => {
-					if (!alive) return
-					setRootConfigured(typeof payload?.settings?.projectlessRoot === 'string'
-						&& payload.settings.projectlessRoot !== '')
-				}).catch(() => { /* the row still renders; the row itself reports faults */ })
-				return () => { alive = false }
-			}, [open, api])
-
-			useLayoutEffect(() => {
-				if (open !== true) return undefined
-				const onKey = (event) => {
-					if (event.key === 'Escape') onClose?.()
-				}
-				const onDown = (event) => {
-					const anchor = anchorRef?.current
-					if (anchor?.contains?.(event.target) === true) return
-					const panel = document.querySelector('[data-dshsessionhub-menu]')
-					if (panel?.contains?.(event.target) === true) return
-					onClose?.()
-				}
-				document.addEventListener('keydown', onKey)
-				document.addEventListener('pointerdown', onDown, true)
-				return () => {
-					document.removeEventListener('keydown', onKey)
-					document.removeEventListener('pointerdown', onDown, true)
-				}
-			}, [open, onClose, anchorRef])
-
-			if (open !== true) return null
-
-			// The fuse: a workspace row needs the owner's pick callback. If a
-			// future host changes the prop shape, those rows disable themselves
-			// while the projectless and add rows — which use only official
-			// remotes — keep working.
-			const safePick = typeof onPick === 'function'
-			const items = Array.isArray(snapshot?.items) ? snapshot.items : []
-			const pending = snapshot?.phase !== 'ready'
-			const rect = anchorRef?.current?.getBoundingClientRect?.() ?? null
-			const style = {
-				position: 'fixed',
-				left: rect?.left ?? 24,
-				top: (rect?.bottom ?? 24) + 4,
-				minWidth: Math.max(rect?.width ?? 0, 220),
-			}
-
-			const run = async (action) => {
-				if (busy) return
-				setBusy(true)
-				setStatus('')
-				try {
-					const picked = await action()
-					if (picked === false) return
-					if (typeof picked === 'string' && safePick) onPick(picked)
-					onClose?.()
-				} catch (reason) {
-					setStatus(`${t('picker.failedPrefix')}${String(reason?.message ?? reason)}`)
-				} finally {
-					setBusy(false)
-				}
-			}
-
-			return h('div', {
-				className: 'dshsessionhub-menu',
-				style,
-				role: 'menu',
-				'data-dshsessionhub-menu': '',
-			},
-				pending && h('div', { className: 'dshsessionhub-menu-status', role: 'status' }, t('picker.loading')),
-				!pending && items.length === 0 && h('div', { className: 'dshsessionhub-menu-status' }, t('picker.empty')),
-				items.map((workspace) => h('button', {
-					key: workspace.workspaceId,
-					className: 'dshsessionhub-menu-item',
-					role: 'menuitem',
-					type: 'button',
-					disabled: busy || !safePick,
-					title: safePick ? undefined : t('picker.degraded'),
-					onClick: () => {
-						if (!safePick) return
-						onPick(workspace.workspaceId)
-						onClose?.()
-					},
-				},
-					h('span', { className: 'dshsessionhub-menu-icon' }, FolderIcon()),
-					h('span', { className: 'dshsessionhub-menu-label' },
-						typeof workspace.title === 'string' && workspace.title !== ''
-							? workspace.title
-							: t('picker.defaultName')),
-					workspace.workspaceId === selectedId && h('span', { className: 'dshsessionhub-menu-check' }, CheckIcon()),
-				)),
-				h('div', { className: 'dshsessionhub-menu-separator', role: 'separator' }),
-				h('button', {
-					className: 'dshsessionhub-menu-item',
-					role: 'menuitem',
-					type: 'button',
-					disabled: busy || rootConfigured !== true,
-					title: rootConfigured === true ? undefined : t('picker.projectlessOff'),
-					onClick: () => { void run(() => onProjectless()) },
-				},
-					h('span', { className: 'dshsessionhub-menu-icon' }, NoWorkspaceIcon()),
-					h('span', { className: 'dshsessionhub-menu-label' },
-						busy ? t('picker.projectlessBusy') : t('picker.projectless')),
-				),
-				h('div', { className: 'dshsessionhub-menu-separator', role: 'separator' }),
-				h('button', {
-					className: 'dshsessionhub-menu-item',
-					role: 'menuitem',
-					type: 'button',
-					disabled: busy || typeof createAndPick !== 'function',
-					onClick: () => { void run(() => createAndPick()) },
-				},
-					h('span', { className: 'dshsessionhub-menu-icon' }, PlusIcon()),
-					h('span', { className: 'dshsessionhub-menu-label' }, t('picker.add')),
-				),
-				status !== '' && h('div', { className: 'dshsessionhub-menu-status dshsessionhub-error' }, status),
-			)
-		}
-
-		/**
-		 * Derive the topic, create the dated directory, create the real session,
-		 * pin its title, and send the first message into it.
-		 *
-		 * Every step is an OFFICIAL remote (verify report 4f18bbb5): the topic
-		 * comes from the harness title service through the management route; the
-		 * directory via the management route; the session via the injected
-		 * `sessions` service (the remote ENVELOPE `{ok, value:{sessionId}}`); the
-		 * title via `sessions.using(...).rename` — a rename writes
-		 * `source: {kind: 'user'}`, and the automatic titler yields to a
-		 * user-renamed session, so the name is pinned permanently; the message
-		 * via `binding.session.prompt`. No conversation-internal draft objects.
-		 *
-		 * @param api - the management POST helper (injected, test-substitutable).
-		 * @param ctx - the Client plugin context.
-		 * @param text - the first message's text (non-empty).
-		 * @param model - the selected `{provider, model}` or null for default.
-		 * @returns `{ sessionId }` on full success.
-		 * @throws when a non-degradable step fails; the text stays in the box.
-		 */
-		async function sendFirstProjectlessMessage(api, ctx, text, model) {
-			// 1. Topic (degradable): provider failure falls back server-side.
-			const prepared = await api({
-				action: 'projectlessPrepareTopic',
-				text,
-				...(model !== null ? { route: model } : {}),
-			})
-			const topic = typeof prepared?.title === 'string' && prepared.title !== '' ? prepared.title : '未命名会话'
-			// 2. Root + directory (the root setting may have changed since entry).
-			const { settings } = await api({ action: 'settings' })
-			const root = typeof settings?.projectlessRoot === 'string' ? settings.projectlessRoot : ''
-			if (root === '') throw new Error('先在设置里配置无项目默认存储路径。')
-			const createdDir = await api({ action: 'projectlessCreateDirectory', root, topic })
-			const dir = createdDir?.dir
-			if (typeof dir !== 'string' || dir === '') throw new Error('目录创建失败。')
-			// 3. The real session, cwd = the topic directory.
-			const sessions = serviceOrNull(ctx, 'sessions', 'list')
-			const result = await sessions?.create?.({ cwd: dir })
-			if (!result?.ok) throw new Error(result?.error?.message ?? '会话创建失败。')
-			const sessionId = result.value?.sessionId
-			if (typeof sessionId !== 'string') throw new Error('会话创建失败。')
-			// 4. Pin the title (user pin; the automatic titler defers to it).
-			const rename = await sessions.using(sessionId, { source: 'projectlessFirstSend' }, (reference) => {
-				return reference.binding.session.rename(topic)
-			})
-			if (!rename?.ok) throw new Error(rename?.error?.message ?? '标题设置失败。')
-			// 5. The first message through the official prompt remote.
-			const sent = await sessions.using(sessionId, { source: 'projectlessFirstSend' }, (reference) => {
-				return reference.binding.session.prompt(
-					[{ type: 'text', text }],
-					'queue',
-				)
-			})
-			if (!sent?.ok) throw new Error(sent?.error?.message ?? '消息发送失败。')
-			return { sessionId, dir, topic }
-		}
-
-		/**
-		 * Whether an Enter keydown means "send".
-		 *
-		 * A composition session's Enter belongs to the IME (`isComposing`, or
-		 * the legacy `keyCode` 229 some IMEs fire), and Shift+Enter is the
-		 * newline gesture. Table-tested; the composer's onKeyDown defers here.
-		 *
-		 * @param event - the React keyboard event.
-		 * @returns whether the composer should send now.
-		 */
-		function meansSendOnEnter(event) {
-			if (event.nativeEvent?.isComposing === true || event.keyCode === 229) return false
-			return event.key === 'Enter' && !event.shiftKey
-		}
-
-		/**
-		 * The composer seat for a workspace-less blank stub.
-		 *
-		 * `conversation.composer` is a chain: the owner hands every occupant
-		 * `{sessionId, session, pendingInteraction}` and renders the first
-		 * occupant whose `select` returns truthy. Native occupants only claim
-		 * pending approvals/questions, so on a stub this seat is the sole claimant.
-		 * The select condition mirrors the stub's exact shape — a blank session,
-		 * never attached to a workspace, whose cwd lies under a known root.
-		 *
-		 * @param props.sessionId - the current session id.
-		 * @param props.session - the client session snapshot.
-		 * @param props.t - the locale translator.
-		 * @param props.api - the management POST helper.
-		 * @param props.ctx - the plugin context, for the official remotes.
-		 * @param props.isRootKnown - `(cwd) => boolean` from the injected service.
-		 * @returns the mini composer, or null to decline the seat.
-		 */
-		function ProjectlessComposer(props) {
-			const { sessionId, session, t, api, ctx, isRootKnown } = props
-			// The draft text: plain local state in production. A store can be
-			// injected (the same pattern the confirmation dialog uses) so tests
-			// can drive the full send loop — production never passes one, and
-			// the two paths are behaviourally identical.
-			const textStore = props.textStore ?? null
-			const [typed, setTyped] = useState('')
-			const text = textStore !== null ? textStore.getSnapshot() : typed
-			const updateText = (next) => {
-				if (textStore !== null) textStore.set(next)
-				else setTyped(next)
-			}
-			const [sending, setSending] = useState(false)
-			const errorStore = props.errorStore ?? null
-			const [typedError, setTypedError] = useState('')
-			const error = errorStore !== null ? errorStore.getSnapshot() : typedError
-			const showError = (message) => {
-				if (errorStore !== null) errorStore.set(message)
-				else setTypedError(message)
-			}
-			const clearError = () => showError('')
-			const [models, setModels] = useState([])
-			const [modelId, setModelId] = useState('')
-
-			useLayoutEffect(() => {
-				let alive = true
-				subService(ctx, 'remote', 'session')?.modelCatalog?.()?.then?.((response) => {
-					if (!alive) return
-					if (response?.ok !== true) return
-					const flat = []
-					for (const group of response.value.groups) {
-						for (const model of group.models) {
-							flat.push({ provider: group.id, model: model.id, name: model.name })
-						}
-					}
-					setModels(flat)
-					const fallback = response.value.default
-					if (fallback !== undefined) {
-						setModelId(JSON.stringify([fallback.provider, fallback.model]))
-					}
-				}).catch(() => { /* the send still works with the default model */ })
-				return () => { alive = false }
-			}, [ctx])
-
-			const send = async () => {
-				if (sending) return
-				const body = text.trim()
-				if (body === '') { showError(t('composer.empty')); return }
-				const cwd = typeof session?.cwd === 'string' ? session.cwd : undefined
-				if (typeof cwd !== 'string' || typeof isRootKnown !== 'function' || !isRootKnown(cwd)) {
-					showError(t('composer.noRoot'))
-					return
-				}
-				const parsedModel = modelId === '' ? null : (() => {
-					try {
-						const [provider, model] = JSON.parse(modelId)
-						return typeof provider === 'string' && typeof model === 'string' ? { provider, model } : null
-					} catch { return null }
-				})()
-				setSending(true)
-				clearError()
-				try {
-					const outcome = await sendFirstProjectlessMessage(api, ctx, body, parsedModel)
-					// The stub has served its purpose: the real session exists, the
-					// directory is named, the message lives in the real session.
-					// Retire the stub through the plugin's own delete endpoint, then
-					// navigate to the real session. Failure of either cleanup step
-					// must not undo the send — the chat itself succeeded.
-					try {
-						await api({ action: 'delete', sessionId })
-					} catch { /* the stale row reaps itself on a later click */ }
-					updateText('')
-					await serviceOrNull(ctx, 'uiWorkspace', 'openSession')?.openSession?.(outcome.sessionId)
-				} catch (reason) {
-					// The draft SURVIVES a failed send: the user's first words are
-					// the most expensive thing on this screen to lose.
-					showError(String(reason?.message ?? reason))
-				} finally {
-					setSending(false)
-				}
-			}
-
-			const onKeyDown = (event) => {
-				if (!meansSendOnEnter(event)) return
-				event.preventDefault()
-				void send()
-			}
-
-			return h('div', { className: 'dshsessionhub-composer' },
-				h('textarea', {
-					className: 'dshsessionhub-composer-textarea',
-					value: text,
-					placeholder: sending ? t('composer.sending') : t('composer.placeholder'),
-					disabled: sending,
-					onChange: (event) => { updateText(event.target.value); clearError() },
-					onKeyDown,
-				}),
-				h('div', { className: 'dshsessionhub-composer-row' },
-					models.length > 0 && h('select', {
-						className: 'dshsessionhub-composer-select',
-						value: modelId,
-						disabled: sending,
-						onChange: (event) => { setModelId(event.target.value) },
-					},
-						models.map((model) => h('option', {
-							key: `${model.provider}:${model.model}`,
-							value: JSON.stringify([model.provider, model.model]),
-						}, model.name)),
-					),
-					h('span', { className: 'dshsessionhub-composer-spacer' }),
-					h('button', {
-						className: 'dshsessionhub-composer-send',
-						disabled: sending,
-						onClick: () => { void send() },
-					}, sending ? t('composer.sending') : t('composer.send')),
-				),
-				error !== '' && h('div', { className: 'dshsessionhub-error' }, error),
-			)
+			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 
 		return {
@@ -1633,161 +818,52 @@ window.__ModuleLoader__.load({
 			 * @param ctx - the Client plugin context.
 			 */
 			apply(ctx) {
-				try {
-					const requestStore = createStore(null)
-					const noticeStore = createStore(null)
+				const requestStore = createStore(null)
+				const noticeStore = createStore(null)
 
-					/**
-					 * Inject one seat with its failure contained.
-					 *
-					 * A seat another entry already owns makes `slots.inject` throw.
-					 * Escaping it used to fail this whole Client entry, which the boot
-					 * screen reports only as `failed` — DSH then refuses to start.
-					 */
-					const safeInject = (seat, factory) => {
-						try {
-							ctx.slots.inject(seat, factory)
-						} catch (error) {
-							reportClientFailure(`slot ${seat}`, error)
-						}
-					}
+				ctx.effect(() => {
+					const existing = document.querySelector('style[data-dsh-session-hub]')
+					if (existing !== null) return () => {}
+					const tag = document.createElement('style')
+					tag.setAttribute('data-dsh-session-hub', '')
+					tag.textContent = CSS
+					document.head.appendChild(tag)
+					return () => { tag.remove() }
+				}, 'dsh-session-hub: styles')
 
-					ctx.effect(() => {
-						const existing = document.querySelector('style[data-dsh-session-hub]')
-						if (existing !== null) return () => {}
-						const tag = document.createElement('style')
-						tag.setAttribute('data-dsh-session-hub', '')
-						tag.textContent = CSS
-						document.head.appendChild(tag)
-						return () => { tag.remove() }
-					}, 'dsh-session-hub: styles')
+				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-session-hub: dictionaries')
 
-					ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-session-hub: dictionaries')
-
-					// The row: closes the menu, then opens the confirmation dialog.
-					safeInject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
-						name: 'sidebar.workspaces.session.menu.item',
-						id: 'dsh-session-hub.delete',
-						// 500 places it below the shipped archive row (400).
-						order: 500,
-						locale: NS,
-						inject: () => ({
-							requestDelete: (sessionId, displayTitle) => {
-								requestStore.set({
-									sessionId,
-									displayTitle: typeof displayTitle === 'string' ? displayTitle : '',
-									run: () => requestPurge(sessionId),
-								})
-							},
-						}),
-					}, PurgeMenuItem))
-
-					// The dialog: a separate entry, because the row unmounts with
-					// the menu and `shell.overlay` receives no owner props.
-					safeInject('shell.overlay', () => ctx.slots.register({
-						name: 'shell.overlay',
-						id: 'dsh-session-hub.confirm',
-						locale: NS,
-						inject: () => ({
-							requestStore,
-							noticeStore,
-							settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
-						}),
-					}, DeleteConfirmDialog))
-
-					// The General-settings row: the projectless root. The directory
-					// picker is a capability probe, not a requirement — where the
-					// remote namespace is not composed the row degrades to manual
-					// input instead of disappearing.
-					const directoryPickerPick = subService(ctx, 'remote', 'directoryPicker')?.pick
-						?? null
-					safeInject('settings.general.item', () => ctx.slots.register({
-						name: 'settings.general.item',
-						id: 'dsh-session-hub.projectless',
-						order: 700,
-						locale: NS,
-						inject: () => ({ api: postApi, picker: directoryPickerPick, onSaved: refreshRoots }),
-					}, ProjectlessSettingsRow))
-
-					// The workspace pick menu: re-owned so the native menu gains a
-					// 【无工作区】 row. `priority: -1` shadows the shipped occupant
-					// (the upstream plugin's proven precedent for this exact seat).
-					const workspacesService = serviceOrNull(ctx, 'workspaces', 'list')
-					const directoryPicker = subService(ctx, 'remote', 'directoryPicker')
-					const remoteWorkspaces = subService(ctx, 'remote', 'workspaces')
-					// The known-root list the composer select matches against: the
-					// current root plus its history (leftover stubs stay typeable
-					// after a root change). Kept in a shared store so a settings save
-					// or a menu open refreshes what the select sees — never a stale
-					// one-shot copy.
-					const rootsStore = createStore([])
-					const refreshRoots = () => {
-						postApi({ action: 'settings' }).then((payload) => {
-							const roots = [
-								payload?.settings?.projectlessRoot,
-								...(Array.isArray(payload?.settings?.projectlessRoots)
-									? payload.settings.projectlessRoots
-									: []),
-							]
-							rootsStore.set(roots.filter((root) => typeof root === 'string' && root !== ''))
-						}).catch(() => { /* the select simply declines until known */ })
-					}
-					refreshRoots()
-					const isPathInsideRoot = (root, child) => {
-						const base = root.endsWith('\\') || root.endsWith('/') ? root : `${root}\\`
-						return child.startsWith(base)
-							|| child.toLowerCase().startsWith(base.toLowerCase())
-					}
-					safeInject('conversation.hero.workspace', () => ctx.slots.register({
-						name: 'conversation.hero.workspace',
-						id: 'dsh-session-hub.picker',
-						priority: -1,
-						locale: NS,
-						inject: () => ({
-							workspaces: workspacesService,
-							api: postApi,
-							onProjectless: () => startProjectlessSession(ctx),
-							createAndPick: async () => {
-								const pick = directoryPicker?.pick
-								if (typeof pick !== 'function') throw new Error('此环境没有目录选择器。')
-								const path = await pick()
-								if (typeof path !== 'string' || path === '') return false
-								const created = await remoteWorkspaces?.create?.({ path })
-								const workspaceId = created?.workspaceId
-								if (typeof workspaceId !== 'string') throw new Error('工作区创建失败。')
-								return workspaceId
-							},
-						}),
-					}, ProjectlessWorkspaceMenu))
-
-					// The composer seat: only claims the workspace-less blank stub.
-					// The chain owner hands `{sessionId, session, pendingInteraction}`;
-					// native occupants claim approvals/questions only, so a stub with
-					// no pending interaction falls through to this seat.
-					safeInject('conversation.composer', () => ctx.slots.register({
-						name: 'conversation.composer',
-						id: 'dsh-session-hub.composer',
-						priority: 10,
-						locale: NS,
-						select: ({ session }) => {
-							const cwd = session?.cwd
-							if (session?.blank !== true) return null
-							if (typeof cwd !== 'string') return null
-							return rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd))
-								? { claim: 'projectless' }
-								: null
+				// The row: closes the menu, then opens the confirmation dialog.
+				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+					name: 'sidebar.workspaces.session.menu.item',
+					id: 'dsh-session-hub.delete',
+					// 500 places it below the shipped archive row (400).
+					order: 500,
+					locale: NS,
+					inject: () => ({
+						requestDelete: (sessionId, displayTitle) => {
+							requestStore.set({
+								sessionId,
+								displayTitle: typeof displayTitle === 'string' ? displayTitle : '',
+								run: () => requestPurge(sessionId),
+							})
 						},
-						inject: () => ({
-							api: postApi,
-							ctx,
-							isRootKnown: (cwd) => rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd)),
-						}),
-					}, ProjectlessComposer))
-				} catch (error) {
-					reportClientFailure('apply', error)
-				}
+					}),
+				}, PurgeMenuItem))
+
+				// The dialog: a separate entry, because the row unmounts with
+				// the menu and `shell.overlay` receives no owner props.
+				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+					name: 'shell.overlay',
+					id: 'dsh-session-hub.confirm',
+					locale: NS,
+					inject: () => ({
+						requestStore,
+						noticeStore,
+						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
+					}),
+				}, DeleteConfirmDialog))
 			},
 		}
 	},
 })
-

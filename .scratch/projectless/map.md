@@ -1,5 +1,10 @@
 # projectless — map
 
+> **已撤回（2026-10-27）。** 功能完整落地过（commits `853aa32`…`1a491cb`），用户随后决定不做，相关
+> 代码与测试已恢复成加功能前的版本。撤回主因：实现要接管工作区菜单与对话输入框两处宿主接缝，rc.3 的
+> inject 门禁（客户端读 `remote.directoryPicker` 直接抛 `cannot get property … without inject`）令
+> 客户端条目加载失败、整个界面打不开。本目录仅作为决策记录保留，工单状态不再维护。
+
 ## Destination
 
 dsh-session-hub 长成会话与工作区组织中枢的第二步：无项目会话（README 路线图第 2 项）。规格见 [spec.md](./spec.md)，全部产品决策经 2026-10-26 grilling 定案。

@@ -1,8 +1,8 @@
 {
   "name": "@local/dsh-session-hub",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
-  "description": "Session organization hub for DeepSeek Harness: permanently delete conversations (logs, caches, rewind snapshots) with cascade and orphan sweep; workspace ordering and projectless chats on the roadmap",
+  "description": "Session organization hub for DeepSeek Harness: permanently delete conversations (logs, caches, rewind snapshots) with cascade and orphan sweep; workspace ordering on the roadmap",
   "license": "MIT",
   "keywords": [
     "dsh",
