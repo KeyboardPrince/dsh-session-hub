@@ -18,7 +18,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { cp, mkdir, readFile, readdir, rename, rmdir, rm, stat, writeFile } from 'node:fs/promises'
+import { appendFile, cp, mkdir, readFile, readdir, rename, rmdir, rm, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
@@ -1536,10 +1536,39 @@ async function runAction(ctx, action, body) {
 				: undefined
 			return await prepareProjectlessTopic(ctx, typeof body?.text === 'string' ? body.text : '', route)
 		}
+		case 'client-error': {
+			await recordClientError(body)
+			return { logged: true }
+		}
 		default: {
 			throw badRequest(`未知的 action：${action}`)
 		}
 	}
+}
+
+/**
+ * Append one client-side failure report to `<dsh home>/session-hub/client-errors.log`.
+ *
+ * The browser half cannot write files, and a throw inside its `apply` is only
+ * surfaced by the boot screen as the word `failed` — the message is lost. This
+ * action is the one place that text can land on disk, so it stays deliberately
+ * dumb: no parsing beyond length caps, no path input from the caller.
+ *
+ * @param body - `{ where, message, stack, ua }` from the Client half.
+ * @returns nothing; the write is best-effort.
+ */
+async function recordClientError(body) {
+	const clamp = (value, limit) => (typeof value === 'string' ? value.slice(0, limit) : '')
+	const entry = {
+		at: new Date().toISOString(),
+		where: clamp(body?.where, 200),
+		message: clamp(body?.message, 4000),
+		stack: clamp(body?.stack, 8000),
+		ua: clamp(body?.ua, 300),
+	}
+	const dir = join(dshHome(), 'session-hub')
+	await mkdir(dir, { recursive: true })
+	await appendFile(join(dir, 'client-errors.log'), `${JSON.stringify(entry)}\n`, 'utf8')
 }
 
 /**

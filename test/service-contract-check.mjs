@@ -148,7 +148,7 @@ check('`openSession` is the non-creating navigation the plugin uses',
 // The archive set the plugin filters replacements by lives on `workspaces`.
 check('the archive set is read from the workspaces service',
 	/archivedSessionIds = \[\]/.test(workspaceCtrlModel)
-	&& /ctx\.get\('workspaces'\)\?\.list\?\.getSnapshot\?\.\(\)\?\.archivedSessionIds/.test(client))
+	&& /serviceOrNull\(ctx, 'workspaces'[^)]*\)\?\.list\?\.getSnapshot\?\.\(\)\?\.archivedSessionIds/.test(client))
 
 // ---------------------------------------------------------------------------
 // 7. Route + defensive service access
@@ -161,7 +161,18 @@ check('client uses the document-relative form of the same path',
 	clientPath === routePath.slice(1), `client='${clientPath}' host='${routePath}'`)
 
 check('client fetches optional services defensively',
-	/ctx\.get\('sessions'\)/.test(client) && /ctx\.get\('uiWorkspace'\)/.test(client))
+	/serviceOrNull\(ctx, 'sessions'/.test(client) && /serviceOrNull\(ctx, 'uiWorkspace'/.test(client))
+
+// The cordis inject gate throws from inside a property read, so no service may
+// be read through a bare `ctx.get(...)?.` chain: it has to go through
+// serviceOrNull()/subService() where the throw is contained.
+const bareServiceReads = client.match(/ctx\.get\('[^']+'\)\?\./g) ?? []
+check('no service is read through a bare ctx.get chain', bareServiceReads.length === 0,
+	bareServiceReads.join(','))
+check('namespaced services resolve by their flat name',
+	/subService\(ctx, 'remote', 'directoryPicker'\)/.test(client)
+	&& /subService\(ctx, 'remote', 'workspaces'\)/.test(client)
+	&& /subService\(ctx, 'remote', 'session'\)/.test(client))
 check('client wraps the settle step so a failure cannot fail the deletion',
 	/console\.warn\('dsh-session-hub: post-delete refresh failed'/.test(client))
 

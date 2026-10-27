@@ -70,6 +70,16 @@ window.__ModuleLoader__.load({
 			}
 		}
 
+		/**
+		 * Stable empty snapshot for the workspaces list.
+		 *
+		 * `useSyncExternalStore` compares snapshots by identity: returning a fresh
+		 * `{ items: [], … }` literal from `getSnapshot` makes every render look
+		 * like a change and re-renders forever (React error #185). One shared
+		 * frozen object keeps the fallback referentially stable.
+		 */
+		const EMPTY_WORKSPACES_SNAPSHOT = Object.freeze({ items: [], phase: 'pending' })
+
 		// ---------------------------------------------------------------------
 		// Icons (authored from the primitives' own path data)
 		// ---------------------------------------------------------------------
@@ -846,7 +856,7 @@ window.__ModuleLoader__.load({
 			const ids = Array.isArray(snapshot?.ids) ? snapshot.ids : []
 			const byId = snapshot?.byId ?? {}
 			// The archive set lives on the workspaces service, not the catalog.
-			const archived = new Set(ctx.get('workspaces')?.list?.getSnapshot?.()?.archivedSessionIds ?? [])
+			const archived = new Set(serviceOrNull(ctx, 'workspaces', 'list')?.list?.getSnapshot?.()?.archivedSessionIds ?? [])
 			const others = ids.filter((id) => id !== sessionId && byId[id] !== undefined && !archived.has(id))
 			const cwd = byId[sessionId]?.cwd
 			return others.find((id) => byId[id].blank !== true && cwd !== undefined && byId[id].cwd === cwd)
@@ -904,8 +914,8 @@ window.__ModuleLoader__.load({
 		 */
 		async function settleAfterDelete(ctx, sessionId, result) {
 			try {
-				const sessions = ctx.get('sessions')
-				const uiWorkspace = ctx.get('uiWorkspace')
+				const sessions = serviceOrNull(ctx, 'sessions', 'list')
+				const uiWorkspace = serviceOrNull(ctx, 'uiWorkspace', 'openSession')
 				const row = sessions?.list?.getSnapshot?.()?.byId?.[sessionId]
 				if ((row?.retainedBy?.mainView ?? 0) > 0) {
 					const replacement = replacementFor(ctx, sessions, sessionId)
@@ -977,7 +987,7 @@ window.__ModuleLoader__.load({
 		 * @returns whether the id has left the catalog.
 		 */
 		function rowIsGone(ctx, sessionId) {
-			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
+			return serviceOrNull(ctx, 'sessions', 'list')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 
 		/**
@@ -1010,6 +1020,110 @@ window.__ModuleLoader__.load({
 				? payload.message
 				: `请求失败（HTTP ${response.status}）`
 			throw new Error(message)
+		}
+
+		/**
+		 * Report a Client-side failure to the Host so it outlives the process.
+		 *
+		 * The browser half has no filesystem, and the boot screen prints only
+		 * the entry state — never the error text — so a throw in `apply` leaves
+		 * nothing to diagnose. Posting it through the management route is the
+		 * one channel that reaches disk (`<dsh home>/session-hub/client-errors.log`).
+		 *
+		 * Never throws: a failing report must not become a second failure.
+		 *
+		 * @param where - short label naming the failing step.
+		 * @param error - whatever was thrown.
+		 */
+		/**
+		 * Resolve a composed service by its registered name, or null.
+		 *
+		 * `ctx.get()` itself only looks the name up in the service store, so the
+		 * call does not need the name to be declared in `inject`. What DOES throw
+		 * is reading a namespace child off the result: the Client context wraps
+		 * every service value in a traceable proxy whose `get` trap rewrites
+		 * `remote.directoryPicker` into the FLAT service name `remote.directoryPicker`
+		 * and then re-reads it through the inject gate. Optional chaining cannot
+		 * stop that, because the throw happens inside the property read itself.
+		 *
+		 * So callers use `subService()` below for namespaced children, and this
+		 * one for names the composition registers at the top level.
+		 *
+		 * @param ctx - the Client plugin context.
+		 * @param name - the registered service name.
+		 * @param probeKey - one key the service is expected to expose.
+		 * @returns the service, or null when it is absent or gated.
+		 */
+		function serviceOrNull(ctx, name, probeKey) {
+			try {
+				const service = ctx.get(name)
+				if (service === null || service === undefined) return null
+				if (probeKey !== undefined) void service[probeKey]
+				return service
+			} catch {
+				return null
+			}
+		}
+
+		/**
+		 * Read a namespaced service child (`parent.child`), whichever way the
+		 * composition exposes it.
+		 *
+		 * The flat name (`remote.directoryPicker`) is a real entry in the service
+		 * store, so resolving it directly never trips the inject gate. Walking
+		 * the parent (`ctx.get('remote').directoryPicker`) does. Try the flat
+		 * name first and only then fall back to the parent object, which is the
+		 * shape a differently-composed build may expose.
+		 *
+		 * @param ctx - the Client plugin context.
+		 * @param parent - the parent namespace name.
+		 * @param child - the child key.
+		 * @returns the child service, or null when neither route yields one.
+		 */
+		function subService(ctx, parent, child) {
+			const flat = serviceOrNull(ctx, `${parent}.${child}`)
+			if (flat !== null) return flat
+			const container = serviceOrNull(ctx, parent)
+			if (container !== null) {
+				try {
+					const nested = container[child]
+					if (nested !== null && nested !== undefined) return nested
+				} catch {
+					// The traceable proxy refused the rewrite; try the raw property.
+				}
+			}
+			// Last resort: a composition (or a test harness) that exposes the
+			// namespace as a plain context property instead of a service.
+			try {
+				return ctx?.[parent]?.[child] ?? null
+			} catch {
+				return null
+			}
+		}
+
+		function reportClientFailure(where, error) {
+			const message = String(error?.message ?? error)
+			const stack = typeof error?.stack === 'string' ? error.stack : ''
+			try {
+				console.error('[dsh-session-hub] ' + where, error)
+			} catch {
+				// A hostile console is not worth failing over.
+			}
+			try {
+				void fetch(API_ROUTE, {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({
+						action: 'client-error',
+						where,
+						message,
+						stack,
+						ua: typeof navigator === 'undefined' ? '' : navigator.userAgent,
+					}),
+				}).catch(() => {})
+			} catch {
+				// Same here: fire-and-forget by design.
+			}
 		}
 
 		/**
@@ -1133,12 +1247,12 @@ window.__ModuleLoader__.load({
 			// (dsh-api-session-controller/lib/client.js:3321-3358) and merges the
 			// sidebar placeholder row itself — creating through the raw remote here
 			// would skip that merge and strand the row until the next refresh.
-			const sessions = ctx.get('sessions')
+			const sessions = serviceOrNull(ctx, 'sessions', 'list')
 			const result = await sessions?.create?.({ cwd })
 			if (!result?.ok) throw new Error(result?.error?.message ?? '会话创建失败。')
 			const sessionId = result.value?.sessionId
 			if (typeof sessionId !== 'string' || sessionId === '') throw new Error('会话创建失败。')
-			await ctx.get('uiWorkspace')?.openSession?.(sessionId)
+			await serviceOrNull(ctx, 'uiWorkspace', 'openSession')?.openSession?.(sessionId)
 			return sessionId
 		}
 
@@ -1172,7 +1286,7 @@ window.__ModuleLoader__.load({
 			const list = workspaces?.list
 			const snapshot = useSyncExternalStore(
 				(callback) => list?.subscribe?.(callback) ?? (() => {}),
-				() => list?.getSnapshot?.() ?? { items: [], phase: 'pending' },
+				() => list?.getSnapshot?.() ?? EMPTY_WORKSPACES_SNAPSHOT,
 			)
 			const [status, setStatus] = useState('')
 			const [busy, setBusy] = useState(false)
@@ -1334,7 +1448,7 @@ window.__ModuleLoader__.load({
 			const dir = createdDir?.dir
 			if (typeof dir !== 'string' || dir === '') throw new Error('目录创建失败。')
 			// 3. The real session, cwd = the topic directory.
-			const sessions = ctx.get('sessions')
+			const sessions = serviceOrNull(ctx, 'sessions', 'list')
 			const result = await sessions?.create?.({ cwd: dir })
 			if (!result?.ok) throw new Error(result?.error?.message ?? '会话创建失败。')
 			const sessionId = result.value?.sessionId
@@ -1415,7 +1529,7 @@ window.__ModuleLoader__.load({
 
 			useLayoutEffect(() => {
 				let alive = true
-				ctx.remote?.session?.modelCatalog?.().then((response) => {
+				subService(ctx, 'remote', 'session')?.modelCatalog?.()?.then?.((response) => {
 					if (!alive) return
 					if (response?.ok !== true) return
 					const flat = []
@@ -1461,7 +1575,7 @@ window.__ModuleLoader__.load({
 						await api({ action: 'delete', sessionId })
 					} catch { /* the stale row reaps itself on a later click */ }
 					updateText('')
-					await ctx.get('uiWorkspace')?.openSession?.(outcome.sessionId)
+					await serviceOrNull(ctx, 'uiWorkspace', 'openSession')?.openSession?.(outcome.sessionId)
 				} catch (reason) {
 					// The draft SURVIVES a failed send: the user's first words are
 					// the most expensive thing on this screen to lose.
@@ -1519,142 +1633,161 @@ window.__ModuleLoader__.load({
 			 * @param ctx - the Client plugin context.
 			 */
 			apply(ctx) {
-				const requestStore = createStore(null)
-				const noticeStore = createStore(null)
+				try {
+					const requestStore = createStore(null)
+					const noticeStore = createStore(null)
 
-				ctx.effect(() => {
-					const existing = document.querySelector('style[data-dsh-session-hub]')
-					if (existing !== null) return () => {}
-					const tag = document.createElement('style')
-					tag.setAttribute('data-dsh-session-hub', '')
-					tag.textContent = CSS
-					document.head.appendChild(tag)
-					return () => { tag.remove() }
-				}, 'dsh-session-hub: styles')
+					/**
+					 * Inject one seat with its failure contained.
+					 *
+					 * A seat another entry already owns makes `slots.inject` throw.
+					 * Escaping it used to fail this whole Client entry, which the boot
+					 * screen reports only as `failed` — DSH then refuses to start.
+					 */
+					const safeInject = (seat, factory) => {
+						try {
+							ctx.slots.inject(seat, factory)
+						} catch (error) {
+							reportClientFailure(`slot ${seat}`, error)
+						}
+					}
 
-				ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-session-hub: dictionaries')
+					ctx.effect(() => {
+						const existing = document.querySelector('style[data-dsh-session-hub]')
+						if (existing !== null) return () => {}
+						const tag = document.createElement('style')
+						tag.setAttribute('data-dsh-session-hub', '')
+						tag.textContent = CSS
+						document.head.appendChild(tag)
+						return () => { tag.remove() }
+					}, 'dsh-session-hub: styles')
 
-				// The row: closes the menu, then opens the confirmation dialog.
-				ctx.slots.inject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
-					name: 'sidebar.workspaces.session.menu.item',
-					id: 'dsh-session-hub.delete',
-					// 500 places it below the shipped archive row (400).
-					order: 500,
-					locale: NS,
-					inject: () => ({
-						requestDelete: (sessionId, displayTitle) => {
-							requestStore.set({
-								sessionId,
-								displayTitle: typeof displayTitle === 'string' ? displayTitle : '',
-								run: () => requestPurge(sessionId),
-							})
+					ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'dsh-session-hub: dictionaries')
+
+					// The row: closes the menu, then opens the confirmation dialog.
+					safeInject('sidebar.workspaces.session.menu.item', () => ctx.slots.register({
+						name: 'sidebar.workspaces.session.menu.item',
+						id: 'dsh-session-hub.delete',
+						// 500 places it below the shipped archive row (400).
+						order: 500,
+						locale: NS,
+						inject: () => ({
+							requestDelete: (sessionId, displayTitle) => {
+								requestStore.set({
+									sessionId,
+									displayTitle: typeof displayTitle === 'string' ? displayTitle : '',
+									run: () => requestPurge(sessionId),
+								})
+							},
+						}),
+					}, PurgeMenuItem))
+
+					// The dialog: a separate entry, because the row unmounts with
+					// the menu and `shell.overlay` receives no owner props.
+					safeInject('shell.overlay', () => ctx.slots.register({
+						name: 'shell.overlay',
+						id: 'dsh-session-hub.confirm',
+						locale: NS,
+						inject: () => ({
+							requestStore,
+							noticeStore,
+							settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
+						}),
+					}, DeleteConfirmDialog))
+
+					// The General-settings row: the projectless root. The directory
+					// picker is a capability probe, not a requirement — where the
+					// remote namespace is not composed the row degrades to manual
+					// input instead of disappearing.
+					const directoryPickerPick = subService(ctx, 'remote', 'directoryPicker')?.pick
+						?? null
+					safeInject('settings.general.item', () => ctx.slots.register({
+						name: 'settings.general.item',
+						id: 'dsh-session-hub.projectless',
+						order: 700,
+						locale: NS,
+						inject: () => ({ api: postApi, picker: directoryPickerPick, onSaved: refreshRoots }),
+					}, ProjectlessSettingsRow))
+
+					// The workspace pick menu: re-owned so the native menu gains a
+					// 【无工作区】 row. `priority: -1` shadows the shipped occupant
+					// (the upstream plugin's proven precedent for this exact seat).
+					const workspacesService = serviceOrNull(ctx, 'workspaces', 'list')
+					const directoryPicker = subService(ctx, 'remote', 'directoryPicker')
+					const remoteWorkspaces = subService(ctx, 'remote', 'workspaces')
+					// The known-root list the composer select matches against: the
+					// current root plus its history (leftover stubs stay typeable
+					// after a root change). Kept in a shared store so a settings save
+					// or a menu open refreshes what the select sees — never a stale
+					// one-shot copy.
+					const rootsStore = createStore([])
+					const refreshRoots = () => {
+						postApi({ action: 'settings' }).then((payload) => {
+							const roots = [
+								payload?.settings?.projectlessRoot,
+								...(Array.isArray(payload?.settings?.projectlessRoots)
+									? payload.settings.projectlessRoots
+									: []),
+							]
+							rootsStore.set(roots.filter((root) => typeof root === 'string' && root !== ''))
+						}).catch(() => { /* the select simply declines until known */ })
+					}
+					refreshRoots()
+					const isPathInsideRoot = (root, child) => {
+						const base = root.endsWith('\\') || root.endsWith('/') ? root : `${root}\\`
+						return child.startsWith(base)
+							|| child.toLowerCase().startsWith(base.toLowerCase())
+					}
+					safeInject('conversation.hero.workspace', () => ctx.slots.register({
+						name: 'conversation.hero.workspace',
+						id: 'dsh-session-hub.picker',
+						priority: -1,
+						locale: NS,
+						inject: () => ({
+							workspaces: workspacesService,
+							api: postApi,
+							onProjectless: () => startProjectlessSession(ctx),
+							createAndPick: async () => {
+								const pick = directoryPicker?.pick
+								if (typeof pick !== 'function') throw new Error('此环境没有目录选择器。')
+								const path = await pick()
+								if (typeof path !== 'string' || path === '') return false
+								const created = await remoteWorkspaces?.create?.({ path })
+								const workspaceId = created?.workspaceId
+								if (typeof workspaceId !== 'string') throw new Error('工作区创建失败。')
+								return workspaceId
+							},
+						}),
+					}, ProjectlessWorkspaceMenu))
+
+					// The composer seat: only claims the workspace-less blank stub.
+					// The chain owner hands `{sessionId, session, pendingInteraction}`;
+					// native occupants claim approvals/questions only, so a stub with
+					// no pending interaction falls through to this seat.
+					safeInject('conversation.composer', () => ctx.slots.register({
+						name: 'conversation.composer',
+						id: 'dsh-session-hub.composer',
+						priority: 10,
+						locale: NS,
+						select: ({ session }) => {
+							const cwd = session?.cwd
+							if (session?.blank !== true) return null
+							if (typeof cwd !== 'string') return null
+							return rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd))
+								? { claim: 'projectless' }
+								: null
 						},
-					}),
-				}, PurgeMenuItem))
-
-				// The dialog: a separate entry, because the row unmounts with
-				// the menu and `shell.overlay` receives no owner props.
-				ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-					name: 'shell.overlay',
-					id: 'dsh-session-hub.confirm',
-					locale: NS,
-					inject: () => ({
-						requestStore,
-						noticeStore,
-						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
-					}),
-				}, DeleteConfirmDialog))
-
-				// The General-settings row: the projectless root. The directory
-				// picker is a capability probe, not a requirement — where the
-				// remote namespace is not composed the row degrades to manual
-				// input instead of disappearing.
-				const directoryPickerPick = ctx.remote?.directoryPicker?.pick
-					?? ctx.get('remote')?.directoryPicker?.pick
-					?? null
-				ctx.slots.inject('settings.general.item', () => ctx.slots.register({
-					name: 'settings.general.item',
-					id: 'dsh-session-hub.projectless',
-					order: 700,
-					locale: NS,
-					inject: () => ({ api: postApi, picker: directoryPickerPick, onSaved: refreshRoots }),
-				}, ProjectlessSettingsRow))
-
-				// The workspace pick menu: re-owned so the native menu gains a
-				// 【无工作区】 row. `priority: -1` shadows the shipped occupant
-				// (the upstream plugin's proven precedent for this exact seat).
-				const workspacesService = ctx.get('workspaces')
-				const remote = ctx.remote ?? ctx.get('remote') ?? null
-				const directoryPicker = remote?.directoryPicker ?? null
-				// The known-root list the composer select matches against: the
-				// current root plus its history (leftover stubs stay typeable
-				// after a root change). Kept in a shared store so a settings save
-				// or a menu open refreshes what the select sees — never a stale
-				// one-shot copy.
-				const rootsStore = createStore([])
-				const refreshRoots = () => {
-					postApi({ action: 'settings' }).then((payload) => {
-						const roots = [
-							payload?.settings?.projectlessRoot,
-							...(Array.isArray(payload?.settings?.projectlessRoots)
-								? payload.settings.projectlessRoots
-								: []),
-						]
-						rootsStore.set(roots.filter((root) => typeof root === 'string' && root !== ''))
-					}).catch(() => { /* the select simply declines until known */ })
+						inject: () => ({
+							api: postApi,
+							ctx,
+							isRootKnown: (cwd) => rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd)),
+						}),
+					}, ProjectlessComposer))
+				} catch (error) {
+					reportClientFailure('apply', error)
 				}
-				refreshRoots()
-				const isPathInsideRoot = (root, child) => {
-					const base = root.endsWith('\\') || root.endsWith('/') ? root : `${root}\\`
-					return child.startsWith(base)
-						|| child.toLowerCase().startsWith(base.toLowerCase())
-				}
-				ctx.slots.inject('conversation.hero.workspace', () => ctx.slots.register({
-					name: 'conversation.hero.workspace',
-					id: 'dsh-session-hub.picker',
-					priority: -1,
-					locale: NS,
-					inject: () => ({
-						workspaces: workspacesService,
-						api: postApi,
-						onProjectless: () => startProjectlessSession(ctx),
-						createAndPick: async () => {
-							const pick = directoryPicker?.pick
-							if (typeof pick !== 'function') throw new Error('此环境没有目录选择器。')
-							const path = await pick()
-							if (typeof path !== 'string' || path === '') return false
-							const created = await remote?.workspaces?.create?.({ path })
-							const workspaceId = created?.workspaceId
-							if (typeof workspaceId !== 'string') throw new Error('工作区创建失败。')
-							return workspaceId
-						},
-					}),
-				}, ProjectlessWorkspaceMenu))
-
-				// The composer seat: only claims the workspace-less blank stub.
-				// The chain owner hands `{sessionId, session, pendingInteraction}`;
-				// native occupants claim approvals/questions only, so a stub with
-				// no pending interaction falls through to this seat.
-				ctx.slots.inject('conversation.composer', () => ctx.slots.register({
-					name: 'conversation.composer',
-					id: 'dsh-session-hub.composer',
-					priority: 10,
-					locale: NS,
-					select: ({ session }) => {
-						const cwd = session?.cwd
-						if (session?.blank !== true) return null
-						if (typeof cwd !== 'string') return null
-						return rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd))
-							? { claim: 'projectless' }
-							: null
-					},
-					inject: () => ({
-						api: postApi,
-						ctx,
-						isRootKnown: (cwd) => rootsStore.getSnapshot().some((root) => isPathInsideRoot(root, cwd)),
-					}),
-				}, ProjectlessComposer))
 			},
 		}
 	},
 })
+
