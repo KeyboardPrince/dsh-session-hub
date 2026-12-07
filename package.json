@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-hub",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Session organization hub for DeepSeek Harness: permanently delete conversations (logs, caches, rewind snapshots) with cascade and orphan sweep; order the sidebar's workspaces by recent activity",
   "license": "MIT",
   "repository": {

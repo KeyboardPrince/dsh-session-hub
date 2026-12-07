@@ -45,7 +45,7 @@ dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-
 如需锁定版本，可以指定标签或 commit：
 
 ```sh
-dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-hub#v0.1.0
+dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-hub#v0.1.1
 ```
 
 ### 方式三：本地目录（开发调试 / 桌面端本地安装）

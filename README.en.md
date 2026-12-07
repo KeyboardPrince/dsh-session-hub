@@ -45,7 +45,7 @@ dsh plugin --profile <your-profile> add github:KeyboardPrince/dsh-session-hub
 To pin a specific release tag or commit:
 
 ```sh
-dsh plugin --profile <your-profile> add github:KeyboardPrince/dsh-session-hub#v0.1.0
+dsh plugin --profile <your-profile> add github:KeyboardPrince/dsh-session-hub#v0.1.1
 ```
 
 ### Option 3: Local directory (development / desktop local install)
