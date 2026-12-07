@@ -24,14 +24,14 @@
  */
 
 window.__ModuleLoader__.load({
-	id: '@local/dsh-session-hub',
+	id: 'dsh-session-hub',
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
 		const { Fragment, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
 
 		/** Must equal the package name: the loader keys the factory by it. */
-		const PLUGIN_ID = '@local/dsh-session-hub'
+		const PLUGIN_ID = 'dsh-session-hub'
 
 		/** Locale namespace for this package's own copy. */
 		const NS = 'dshPurge'

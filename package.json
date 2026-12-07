@@ -1,9 +1,16 @@
 {
-  "name": "@local/dsh-session-hub",
+  "name": "dsh-session-hub",
   "version": "0.1.0",
-  "private": true,
   "description": "Session organization hub for DeepSeek Harness: permanently delete conversations (logs, caches, rewind snapshots) with cascade and orphan sweep; order the sidebar's workspaces by recent activity",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/KeyboardPrince/dsh-session-hub.git"
+  },
+  "homepage": "https://github.com/KeyboardPrince/dsh-session-hub#readme",
+  "bugs": {
+    "url": "https://github.com/KeyboardPrince/dsh-session-hub/issues"
+  },
   "keywords": [
     "dsh",
     "dsh-plugin",

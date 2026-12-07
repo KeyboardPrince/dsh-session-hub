@@ -62,7 +62,7 @@ const check = (name, ok, detail = '') => {
 }
 
 check('module registers a factory', registration !== undefined)
-check('factory id equals the package name', registration?.id === '@local/dsh-session-hub', String(registration?.id))
+check('factory id equals the package name', registration?.id === 'dsh-session-hub', String(registration?.id))
 
 const plugin = registration.factory((name) => {
 	if (name === 'react') return React
