@@ -33,6 +33,7 @@ const CLIENT = 'test/client-selftest.mjs'
 const VIS = 'test/delete-visibility-check.mjs'
 const SETTLE = 'test/settle-check.mjs'
 const E2E = 'test/e2e-real-home.mjs'
+const ORDER = 'test/workspace-order-check.mjs'
 
 export const MUTATIONS = [
 	// --- Host: eviction and ordering -----------------------------------------
@@ -53,9 +54,21 @@ export const MUTATIONS = [
 	{ what: '去掉 subagent 拒绝（路由可直接删子会话）', file: 'index.js',
 		from: `${T}if (header?.origin !== 'subagent') return`,
 		to: `${T}return`, suites: [HOST] },
-	{ what: '去掉回收站条目路径栅栏（路径穿越）', file: 'index.js',
-		from: `${T}const entryDir = join(root, entryId)\n${T}if (!entryDir.startsWith(root + '/') && !entryDir.startsWith(root + '\\\\')) {\n${T}${T}throw badRequest('回收站记录路径不合法。')\n${T}}\n${T}return entryDir`,
-		to: `${T}return join(root, entryId)`, suites: [HOST] },
+	{ what: '允许 . 和 .. 通过 isSessionId（路径穿越）', file: 'index.js',
+		from: `${T}${T}&& value !== '.' && value !== '..' && /^[A-Za-z0-9._-]+$/.test(value)`,
+		to: `${T}${T}&& /^[A-Za-z0-9._-]+$/.test(value)`, suites: [HOST] },
+	{ what: 'sweepOrphans 不查孤儿子会话是否运行', file: 'index.js',
+		from: `${T}${T}${T}const activity = await sessionActivity(ctx, header.id)`,
+		to: `${T}${T}${T}const activity = []`, suites: [HOST] },
+	{ what: 'deleteMany 去掉数量上限', file: 'index.js',
+		from: `${T}${T}${T}if (ids.length > MAX_DELETE_MANY) {`,
+		to: `${T}${T}${T}if (false) {`, suites: [HOST] },
+	{ what: 'restore 不查投影缓存原路径冲突', file: 'index.js',
+		from: `${T}if (hasCachedProjection && await exists(manifest.originalCachePath)) {`,
+		to: `${T}if (false) {`, suites: [HOST] },
+	{ what: 'state.json 并发写去掉串行锁', file: 'index.js',
+		from: `${T}const run = stateLock.then(fn, fn)\n${T}stateLock = run.then(() => {}, () => {})\n${T}return run`,
+		to: `${T}return fn()`, suites: [HOST] },
 
 	// --- Host: cascade -------------------------------------------------------
 	{ what: '不级联清理子代理子会话', file: 'index.js',
@@ -142,6 +155,46 @@ export const MUTATIONS = [
 		from: `${T}${T}${T}${T}${T}name: 'shell.overlay',\n${T}${T}${T}${T}${T}id: 'dsh-session-hub.confirm',`,
 		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-session-hub.confirm',`,
 		suites: [CLIENT] },
+	{ what: '前端删除请求不设超时（宿主卡死时弹窗永锁）', file: 'client.js',
+		from: `${T}${T}${T}${T}if (controller !== null) init.signal = controller.signal`,
+		to: `${T}${T}${T}${T}if (false) init.signal = controller.signal`,
+		suites: [CLIENT] },
+
+	// --- Client: Workspace ordering by recent activity ------------------------
+	// The recency key only advances on a user-authored message, so dropping the
+	// "work in flight" tier is the defect the README explains at length.
+	{ what: '工作区排序丢掉「运行中」层（退化成纯时间排序）', file: 'client.js',
+		from: `${T}${T}${T}${T}const tier = grace.has(item.workspaceId) === true ? 0\n${T}${T}${T}${T}${T}: running === true ? 1\n${T}${T}${T}${T}${T}${T}: rows.length === 0 ? 3 : 2`,
+		to: `${T}${T}${T}${T}const tier = grace.has(item.workspaceId) === true ? 0\n${T}${T}${T}${T}${T}: rows.length === 0 ? 3 : 2`,
+		suites: [ORDER] },
+	{ what: '空工作区与「持有无时间戳会话的工作区」并列（空的那个会插到前面）', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}${T}: rows.length === 0 ? 3 : 2`,
+		to: `${T}${T}${T}${T}${T}${T}: rows.length === 0 ? 2 : 2`,
+		suites: [ORDER] },
+	{ what: '归档会话也算作工作区的最近活动', file: 'client.js',
+		from: `${T}${T}${T}${T}if (archived.has(id)) continue`,
+		to: `${T}${T}${T}${T}if (false) continue`,
+		suites: [ORDER] },
+	{ what: '子代理会话也算作工作区的最近活动', file: 'client.js',
+		from: `${T}${T}${T}${T}if (row.origin === 'subagent') continue`,
+		to: `${T}${T}${T}${T}if (false) continue`,
+		suites: [ORDER] },
+	{ what: '首次快照就给空工作区发「刚创建」宽限（打开页面即整体重排）', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}if (seeded && rankedSessions(item, byId, archived).length === 0) {`,
+		to: `${T}${T}${T}${T}${T}if (rankedSessions(item, byId, archived).length === 0) {`,
+		suites: [ORDER] },
+	{ what: '菜单/弹窗打开时不冻结顺序（行会在点击下移走）', file: 'client.js',
+		from: `${T}${T}${T}if (layer.getClientRects().length > 0) return true`,
+		to: `${T}${T}${T}if (false) return true`,
+		suites: [ORDER] },
+	{ what: '不管弹层可不可见都冻结（隐藏的菜单会把顺序永久冻住）', file: 'client.js',
+		from: `${T}${T}${T}if (typeof layer?.getClientRects !== 'function') continue`,
+		to: `${T}${T}${T}return true`,
+		suites: [ORDER] },
+	{ what: '宿主模型不再暴露 installOrder 时直接崩，而不是退回官方顺序', file: 'client.js',
+		from: `${T}${T}${T}if (typeof model?.installOrder !== 'function' || typeof model?.getSnapshot !== 'function') {\n${T}${T}${T}${T}console.warn('dsh-session-hub: the Workspace model no longer exposes installOrder; the sidebar keeps its own Workspace order')\n${T}${T}${T}${T}return () => {}\n${T}${T}${T}}`,
+		to: '',
+		suites: [ORDER] },
 ]
 
 // Run only when invoked directly: check-anchors.mjs imports this module for

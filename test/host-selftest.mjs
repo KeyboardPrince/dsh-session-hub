@@ -775,6 +775,111 @@ check('once the child stopped, the cascade destroys it too',
 	liveEntries.delete(GHOST)
 }
 
+// 15. Security & hardening regressions (audit 2026-12).
+
+// 15a. Traversal-shaped sessionIds (`.` and `..`) must be refused at the delete
+// route and never reach `rewindSnapshotDir` (where `..` would otherwise collapse
+// to `<DSH_HOME>` itself).
+{
+	await mkdir(join(HOME, 'rewind-snapshots'), { recursive: true })
+	await writeFile(join(HOME, 'rewind-snapshots', 'sentinel.txt'), 'keep')
+	res = await post({ sessionId: '..' })
+	check('REGRESSION: `..` sessionId is refused at the delete route',
+		res.status === 400 && existsSync(HOME) && existsSync(join(HOME, 'rewind-snapshots', 'sentinel.txt')),
+		`status ${res.status}`)
+	res = await post({ sessionId: '.' })
+	check('REGRESSION: `.` sessionId is refused at the delete route',
+		res.status === 400 && existsSync(join(HOME, 'rewind-snapshots', 'sentinel.txt')),
+		`status ${res.status}`)
+	res = await api({ action: 'annotate', sessionId: '..', note: 'escape' })
+	check('REGRESSION: `..` sessionId is refused at annotate too (isSessionId gate)',
+		res.status === 400, `status ${res.status}`)
+}
+
+// 15b. `sweepOrphans` must honor the running-session gate just like the cascade.
+{
+	const RUN_ORPHAN = 'session-77777777-7777-7777-7777-777777777777'
+	const GONE_PARENT = 'session-88888888-8888-8888-8888-888888888888'
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, RUN_ORPHAN), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, RUN_ORPHAN, 'session.v4.jsonl.zstd'), 'running-orphan-log')
+	HEADERS.set(RUN_ORPHAN, { id: RUN_ORPHAN, origin: 'subagent', parentSession: GONE_PARENT, createdAt: 100 })
+	activityBySession.set(RUN_ORPHAN, [{ kind: 'turn', items: [] }])
+	res = await api({ action: 'sweepOrphans' })
+	const swept = await res.json()
+	check('REGRESSION: sweepOrphans skips a running orphaned subagent',
+		res.status === 200 && swept.swept === 0
+		&& existsSync(join(HOME, 'sessions', PROJECT_DIR, RUN_ORPHAN, 'session.v4.jsonl.zstd'))
+		&& swept.outcomes?.some((o) => o.sessionId === RUN_ORPHAN && o.removed === false && o.reason.includes('运行')),
+		JSON.stringify(swept))
+	activityBySession.delete(RUN_ORPHAN)
+	res = await api({ action: 'sweepOrphans' })
+	const sweptAfter = await res.json()
+	check('sweepOrphans removes the orphan once it stops running',
+		res.status === 200 && sweptAfter.swept === 1 && !existsSync(join(HOME, 'sessions', PROJECT_DIR, RUN_ORPHAN)),
+		JSON.stringify(sweptAfter))
+	HEADERS.delete(RUN_ORPHAN)
+}
+
+// 15c. Hardening 01: `deleteMany` caps batch size at MAX_DELETE_MANY (200).
+{
+	const over = Array.from({ length: 201 }, (_, i) => `session-cap-${String(i).padStart(4, '0')}`)
+	res = await api({ action: 'deleteMany', sessionIds: over })
+	const overBody = await res.json()
+	check('REGRESSION: deleteMany refuses batches larger than 200 with 400',
+		res.status === 400 && overBody.ok === false && String(overBody.message).includes('200'),
+		`status ${res.status} ${JSON.stringify(overBody)}`)
+
+	const atLimit = Array.from({ length: 200 }, (_, i) => `session-cap-${String(i).padStart(4, '0')}`)
+	res = await api({ action: 'deleteMany', sessionIds: atLimit })
+	const limitBody = await res.json()
+	check('deleteMany accepts exactly 200 ids',
+		res.status === 200 && limitBody.ok === true && limitBody.total === 200,
+		`status ${res.status} total=${limitBody.total}`)
+}
+
+// 15d. Hardening 02: concurrent `annotate` and `settings` writes serialize
+// cleanly without losing updates or corrupting `state.json`.
+{
+	const CONC = 'session-99999999-9999-9999-9999-999999999999'
+	await Promise.all([
+		api({ action: 'annotate', sessionId: CONC, tags: ['alpha'] }),
+		api({ action: 'annotate', sessionId: CONC, note: 'kept-note' }),
+		api({ action: 'annotate', sessionId: CONC, priority: 5 }),
+		api({ action: 'settings', autoCleanDays: 14 }),
+	])
+	const stateRaw = await readFile(join(HOME, '.dsh-session-hub', 'state.json'), 'utf8')
+	const parsed = JSON.parse(stateRaw)
+	check('REGRESSION: concurrent annotate + settings produces valid state with all fields intact',
+		parsed.settings?.autoCleanDays === 14
+		&& JSON.stringify(parsed.annotations?.[CONC]?.tags) === '["alpha"]'
+		&& parsed.annotations?.[CONC]?.note === 'kept-note'
+		&& parsed.annotations?.[CONC]?.priority === 5,
+		JSON.stringify(parsed))
+}
+
+// 15e. Hardening 03: `restore` refuses with 409 if the projection cache path is
+// already occupied, leaving both the existing cache and the trash entry intact.
+{
+	const CONF_ID = 'session-12121212-3434-5656-7878-909090909090'
+	const cachePath = join(HOME, 'storages', 'session_projcache', 'sessions', `${CONF_ID}.json`)
+	const conflictEntry = await seedTrashEntry(CONF_ID)
+	await writeFile(cachePath, '{"live":"do-not-overwrite"}')
+	res = await api({ action: 'restore', entryId: conflictEntry.entryId })
+	const conflictBody = await res.json()
+	check('REGRESSION: restore refuses with 409 when the projection cache path is occupied',
+		res.status === 409 && conflictBody.code === 'restore-conflict',
+		`status ${res.status} ${JSON.stringify(conflictBody)}`)
+	check('restore conflict leaves existing projection cache untouched',
+		(await readFile(cachePath, 'utf8')) === '{"live":"do-not-overwrite"}')
+	check('restore conflict leaves trash entry and original session dir untouched',
+		existsSync(conflictEntry.entryDir) && !existsSync(join(HOME, 'sessions', PROJECT_DIR, CONF_ID)))
+	await rm(cachePath, { force: true })
+	res = await api({ action: 'restore', entryId: conflictEntry.entryId })
+	check('restore succeeds once the cache path is free',
+		res.status === 200 && existsSync(cachePath) && existsSync(join(HOME, 'sessions', PROJECT_DIR, CONF_ID)),
+		`status ${res.status}`)
+}
+
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

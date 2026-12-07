@@ -50,6 +50,28 @@ const TRASH_DIR_NAME = '.dsh-session-hub-trash'
 /** Where this plugin keeps its own state. Never inside a session log. */
 const STATE_DIR_NAME = '.dsh-session-hub'
 
+/** Maximum number of sessions accepted in a single `deleteMany` request. */
+const MAX_DELETE_MANY = 200
+
+/** In-process serialization chain for read-modify-write mutations on `state.json`. */
+let stateLock = Promise.resolve()
+let stateWriteSeq = 0
+
+/**
+ * Serialize one read-modify-write critical section on `state.json`.
+ *
+ * Without serialization, concurrent `annotate` or `settings` requests both read
+ * the same snapshot, race on the temp file, and overwrite each other's fields.
+ *
+ * @param fn - the async critical section.
+ * @returns the result of `fn`.
+ */
+function withStateLock(fn) {
+	const run = stateLock.then(fn, fn)
+	stateLock = run.then(() => {}, () => {})
+	return run
+}
+
 /**
  * Grace period for the post-delete re-check of a deleted session's projection
  * cache.
@@ -119,7 +141,8 @@ function encodeSegment(raw) {
  * @returns whether the value is a safe session id.
  */
 function isSessionId(value) {
-	return typeof value === 'string' && value.length > 0 && value.length <= 256 && /^[A-Za-z0-9._-]+$/.test(value)
+	return typeof value === 'string' && value.length > 0 && value.length <= 256
+		&& value !== '.' && value !== '..' && /^[A-Za-z0-9._-]+$/.test(value)
 }
 
 /** The root every session directory lives under. */
@@ -149,7 +172,12 @@ function projectionCachePath(sessionId) {
  * not installed, and a missing directory must never fail the delete.
  */
 function rewindSnapshotDir(sessionId) {
-	return join(dshHome(), 'rewind-snapshots', sessionId)
+	const root = join(dshHome(), 'rewind-snapshots')
+	const dir = join(root, sessionId)
+	if (!dir.startsWith(root + '/') && !dir.startsWith(root + '\\')) {
+		throw badRequest('回退快照路径不合法。')
+	}
+	return dir
 }
 
 /** The trash root: one directory per trashed session, holding its files. */
@@ -375,7 +403,7 @@ async function readState() {
  */
 async function writeState(state) {
 	await mkdir(stateDir(), { recursive: true })
-	const temporary = `${statePath()}.tmp`
+	const temporary = `${statePath()}.${process.pid}.${++stateWriteSeq}.tmp`
 	await writeFile(temporary, JSON.stringify(state, null, '\t'), 'utf8')
 	await rename(temporary, statePath())
 }
@@ -531,10 +559,19 @@ async function restoreTrashEntry(ctx, entryDir) {
 		error.code = 'restore-conflict'
 		throw error
 	}
+	const hasCachedProjection = typeof manifest.originalCachePath === 'string'
+		&& await exists(join(entryDir, 'projection.json'))
+	if (hasCachedProjection && await exists(manifest.originalCachePath)) {
+		// Check BEFORE moving the session directory so a conflict leaves both
+		// the live cache and the trash entry completely intact.
+		const error = new Error('原路径上已经有同名投影缓存，无法恢复。')
+		error.code = 'restore-conflict'
+		throw error
+	}
 
 	const movedBack = await movePath(join(entryDir, 'session'), originalDir)
 	let cacheRestored = false
-	if (typeof manifest.originalCachePath === 'string' && await exists(join(entryDir, 'projection.json'))) {
+	if (hasCachedProjection) {
 		cacheRestored = await movePath(join(entryDir, 'projection.json'), manifest.originalCachePath)
 	}
 
@@ -1183,6 +1220,9 @@ async function runAction(ctx, action, body) {
 		case 'deleteMany': {
 			const ids = Array.isArray(body?.sessionIds) ? body.sessionIds.filter(isSessionId) : []
 			if (ids.length === 0) throw badRequest('请求缺少合法的 sessionIds。')
+			if (ids.length > MAX_DELETE_MANY) {
+				throw badRequest(`单次批量删除最多支持 ${MAX_DELETE_MANY} 个会话，当前请求了 ${ids.length} 个。`)
+			}
 			return deleteMany(ctx, ids)
 		}
 		case 'restore': {
@@ -1203,13 +1243,17 @@ async function runAction(ctx, action, body) {
 			return annotate(ctx, body.sessionId, body)
 		}
 		case 'settings': {
-			const state = await readState()
 			if (body?.autoCleanDays !== undefined) {
 				const days = Number(body.autoCleanDays)
 				if (!Number.isFinite(days) || days < 0) throw badRequest('autoCleanDays 必须是非负数字。')
-				state.settings.autoCleanDays = Math.trunc(days)
-				await writeState(state)
+				return withStateLock(async () => {
+					const state = await readState()
+					state.settings.autoCleanDays = Math.trunc(days)
+					await writeState(state)
+					return { settings: state.settings }
+				})
 			}
+			const state = await readState()
 			return { settings: state.settings }
 		}
 		case 'cleanTrash': {
@@ -1390,6 +1434,16 @@ async function sweepOrphans(ctx) {
 	const outcomes = []
 	for (const header of await listOrphanedSubagents(ctx)) {
 		try {
+			const activity = await sessionActivity(ctx, header.id)
+			if (activity.length > 0) {
+				outcomes.push({
+					sessionId: header.id,
+					removedDirs: 0,
+					removed: false,
+					reason: '这个孤儿子会话仍在运行，已跳过它的清理。',
+				})
+				continue
+			}
 			const result = await destroySession(ctx, header.id)
 			outcomes.push({ sessionId: header.id, ...result })
 		} catch (error) {
@@ -1441,19 +1495,21 @@ async function deleteMany(ctx, sessionIds) {
  * @returns the stored annotation.
  */
 async function annotate(ctx, sessionId, body) {
-	const state = await readState()
-	const current = annotationFor(state, sessionId)
-	const next = {
-		tags: Array.isArray(body?.tags)
-			? [...new Set(body.tags.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim()))].slice(0, 32)
-			: current.tags,
-		note: typeof body?.note === 'string' ? body.note.slice(0, 4000) : current.note,
-		priority: Number.isFinite(body?.priority) ? Math.max(0, Math.trunc(body.priority)) : current.priority,
-	}
-	if (next.tags.length === 0 && next.note === '' && next.priority === 0) delete state.annotations[sessionId]
-	else state.annotations[sessionId] = next
-	await writeState(state)
-	return { sessionId, annotation: next }
+	return withStateLock(async () => {
+		const state = await readState()
+		const current = annotationFor(state, sessionId)
+		const next = {
+			tags: Array.isArray(body?.tags)
+				? [...new Set(body.tags.filter((t) => typeof t === 'string' && t.trim() !== '').map((t) => t.trim()))].slice(0, 32)
+				: current.tags,
+			note: typeof body?.note === 'string' ? body.note.slice(0, 4000) : current.note,
+			priority: Number.isFinite(body?.priority) ? Math.max(0, Math.trunc(body.priority)) : current.priority,
+		}
+		if (next.tags.length === 0 && next.note === '' && next.priority === 0) delete state.annotations[sessionId]
+		else state.annotations[sessionId] = next
+		await writeState(state)
+		return { sessionId, annotation: next }
+	})
 }
 
 /** Hard dependency: without Connection there is no authenticated route. */

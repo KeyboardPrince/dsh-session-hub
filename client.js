@@ -3,7 +3,8 @@
  *
  * Adds one row to the bottom of a session row's "..." menu
  * (`sidebar.workspaces.session.menu.item`, order 500, after the shipped
- * archive row at 400) and one confirmation dialog.
+ * archive row at 400), one confirmation dialog, and a recent-activity order for
+ * the sidebar's Workspace groups.
  *
  * Two structural facts drive the shape of this file:
  *
@@ -36,6 +37,8 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-session-hub.delete'
+		/** Default timeout for a delete request before surfacing an actionable error. */
+		const DELETE_TIMEOUT_MS = 30000
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -631,15 +634,32 @@ window.__ModuleLoader__.load({
 		 * @throws with the Host's own message when it refuses.
 		 */
 		async function requestPurge(sessionId) {
+			const override = Number(globalThis.__DSH_SESSION_HUB_DELETE_TIMEOUT_MS__)
+			const timeoutMs = Number.isFinite(override) && override > 0 ? override : DELETE_TIMEOUT_MS
+			const controller = typeof AbortController === 'function' ? new AbortController() : null
+			let timedOut = false
+			const timer = controller !== null && typeof globalThis.setTimeout === 'function'
+				? globalThis.setTimeout(() => {
+					timedOut = true
+					controller.abort()
+				}, timeoutMs)
+				: null
 			let response
 			try {
-				response = await fetch(DELETE_ROUTE, {
+				const init = {
 					method: 'POST',
 					headers: { 'content-type': 'application/json' },
 					body: JSON.stringify({ sessionId }),
-				})
+				}
+				if (controller !== null) init.signal = controller.signal
+				response = await fetch(DELETE_ROUTE, init)
 			} catch (reason) {
+				if (timedOut === true) {
+					throw new Error('删除请求超时（超过 30 秒未收到响应）。请求可能已在宿主执行，请核对会话列表后再决定是否重试。')
+				}
 				throw new Error('无法连接到 Harness 主进程：' + String(reason?.message ?? reason))
+			} finally {
+				if (timer !== null) globalThis.clearTimeout?.(timer)
 			}
 			let payload = null
 			try {
@@ -808,12 +828,287 @@ window.__ModuleLoader__.load({
 			return ctx.get('sessions')?.list?.getSnapshot?.()?.byId?.[sessionId] === undefined
 		}
 
+		// ---------------------------------------------------------------------
+		// Workspace ordering: recent activity first
+		// ---------------------------------------------------------------------
+
+		/**
+		 * How long a Workspace first seen empty keeps the top slot.
+		 *
+		 * The rule is "until it has a Session, or until you leave it". The second
+		 * half is not observable from a Client plugin — nothing here can tell
+		 * what the user is looking at — so this window stands in for it: a
+		 * Workspace the user just created stays findable, and one that was
+		 * created and forgotten stops squatting on the top slot.
+		 */
+		const NEW_WORKSPACE_GRACE_MS = 120000
+
+		/** How often a deferred order re-checks whether the list is still in use. */
+		const ORDERING_SETTLE_MS = 250
+
+		/**
+		 * Sessions that take part in their Workspace's recency rank.
+		 *
+		 * This mirrors the sidebar's own visibility rules, because ranking by a
+		 * row the list does not draw is the defect worth preventing:
+		 * `sessionVisible` rejects `origin === 'subagent'` outright, and an
+		 * archived Session is relocated into the archived view rather than shown
+		 * beside its siblings.
+		 *
+		 * @param workspace - one Workspace projection row.
+		 * @param byId - the Session catalog keyed by Session id.
+		 * @param archived - the registry-global archive set.
+		 * @returns the participating Session rows.
+		 */
+		function rankedSessions(workspace, byId, archived) {
+			const rows = []
+			for (const id of workspace.sessionIds ?? []) {
+				const row = byId[id]
+				if (row === undefined) continue
+				if (row.origin === 'subagent') continue
+				if (archived.has(id)) continue
+				rows.push(row)
+			}
+			return rows
+		}
+
+		/**
+		 * Rank Workspace ids: work in flight first, then newest activity, then
+		 * empty Workspaces, with the incoming order as the tie-breaker.
+		 *
+		 * The recency key is the newest `updatedAt` among the Workspace's
+		 * participating Sessions, which is `max(createdAt, lastPromptAt)`. The
+		 * Host advances it only for a user-authored message and pushes it live on
+		 * `api-session/activity`, so "recent" means "you last said something
+		 * here" — not "something is running here". That gap is why tier 1 exists:
+		 * a long run would otherwise sink below a Workspace the user merely
+		 * glanced at.
+		 *
+		 * Ties keep the incoming order, which makes this a stable refinement of
+		 * the Host's order rather than a reshuffle.
+		 *
+		 * @param input.items - Workspaces in the Host's own order.
+		 * @param input.byId - the Session catalog keyed by Session id.
+		 * @param input.archivedSessionIds - the registry-global archive set.
+		 * @param input.graceIds - Workspaces held above everything.
+		 * @returns every Workspace id, ordered.
+		 */
+		function orderWorkspaceIds({ items, byId, archivedSessionIds, graceIds }) {
+			const archived = new Set(archivedSessionIds ?? [])
+			const grace = graceIds ?? new Set()
+			const ranked = items.map((item, index) => {
+				const rows = rankedSessions(item, byId, archived)
+				let activity = 0
+				let running = false
+				for (const row of rows) {
+					if (typeof row.updatedAt === 'number' && row.updatedAt > activity) activity = row.updatedAt
+					if (row.running === true) running = true
+				}
+				// 0: just created and still empty. 1: work in flight. 3: nothing
+				// to rank, so it trails instead of competing on a zero timestamp.
+				const tier = grace.has(item.workspaceId) === true ? 0
+					: running === true ? 1
+						: rows.length === 0 ? 3 : 2
+				return { id: item.workspaceId, index, activity, tier }
+			})
+			ranked.sort((left, right) => left.tier - right.tier
+				|| right.activity - left.activity
+				|| left.index - right.index)
+			return ranked.map((row) => row.id)
+		}
+
+		/**
+		 * Whether an order update has to wait for the user to stop pointing at
+		 * the list.
+		 *
+		 * Both halves are read from the document, because a Client plugin holds
+		 * no ref into the sidebar. The row marker is the sidebar's own
+		 * `data-row-key` attribute (dsh-client-ui-workspace/lib/client.js:1955
+		 * and :2256); if a future Host renames it, hovering simply stops freezing
+		 * and the order keeps updating live — nothing breaks.
+		 *
+		 * A menu or dialog counts only while it actually has client rects. A
+		 * layer that stays mounted but hidden would otherwise freeze the order
+		 * forever, and the deferred order's watch would poll for nothing.
+		 *
+		 * @param hover - the hover flag maintained by the pointer listeners.
+		 * @returns whether applying a new order should wait.
+		 */
+		function orderingFrozen(hover) {
+			if (hover.hovering) return true
+			const doc = globalThis.document
+			if (typeof doc?.querySelectorAll !== 'function') return false
+			for (const layer of doc.querySelectorAll('[role="menu"],[role="dialog"],[role="listbox"]')) {
+				if (typeof layer?.getClientRects !== 'function') continue
+				if (layer.getClientRects().length > 0) return true
+			}
+			return false
+		}
+
+		/**
+		 * Order the sidebar's Workspace groups by recent activity.
+		 *
+		 * The derived order is installed into the Client Workspace model's view
+		 * only (`installOrder`), never written back to the durable registry. The
+		 * Host owns that array and changing it costs one `fsync` + `rename` of
+		 * `workspace.json` per call, so an order that keeps moving has no
+		 * business overwriting durable state — and the official drag keeps
+		 * working on that array.
+		 *
+		 * The model re-installs the Host order on every stream baseline and on
+		 * every Host-confirmed reorder, so this re-applies after each of them
+		 * rather than installing once. `installOrder` is an internal method
+		 * rather than a published one, so its disappearance is reported once and
+		 * then survived: the sidebar keeps the official order.
+		 *
+		 * @param ctx - the Client plugin context, with `workspaces` and
+		 * `sessions` already present.
+		 * @returns a disposer.
+		 */
+		function installWorkspaceOrdering(ctx) {
+			const service = ctx.get('workspaces')
+			// A composition without the Workspace controller has no sidebar to
+			// order, which is a configuration and not a fault.
+			if (service === undefined) return () => {}
+			const model = service.list
+			if (typeof model?.installOrder !== 'function' || typeof model?.getSnapshot !== 'function') {
+				console.warn('dsh-session-hub: the Workspace model no longer exposes installOrder; the sidebar keeps its own Workspace order')
+				return () => {}
+			}
+
+			/** Workspaces first seen empty, with the deadline of their grace. */
+			const graceUntil = new Map()
+			/** Every Workspace id ever seen; the first snapshot only seeds it. */
+			const seen = new Set()
+			let seeded = false
+			/** Set once a recompute was skipped because the list was in use. */
+			let pending = false
+			/** Re-entrancy guard in case `installOrder` notifies listeners synchronously. */
+			let applying = false
+			let watch = null
+			const hover = { hovering: false }
+
+			/** Install the derived order for the current projection. */
+			const apply = () => {
+				const snapshot = model.getSnapshot()
+				const items = Array.isArray(snapshot?.items) ? snapshot.items : []
+				const byId = ctx.get('sessions')?.list?.getSnapshot?.()?.byId ?? {}
+				const archivedSessionIds = Array.isArray(snapshot?.archivedSessionIds) ? snapshot.archivedSessionIds : []
+				const archived = new Set(archivedSessionIds)
+
+				const now = Date.now()
+				for (const item of items) {
+					if (seen.has(item.workspaceId)) continue
+					seen.add(item.workspaceId)
+					// Loading the page must not lift a Workspace that has merely
+					// been empty all along, so only one appearing AFTER the first
+					// snapshot earns the grace.
+					if (seeded && rankedSessions(item, byId, archived).length === 0) {
+						graceUntil.set(item.workspaceId, now + NEW_WORKSPACE_GRACE_MS)
+					}
+				}
+				for (const [id, deadline] of graceUntil) {
+					const item = items.find((candidate) => candidate.workspaceId === id)
+					if (item === undefined || deadline <= now || rankedSessions(item, byId, archived).length > 0) {
+						graceUntil.delete(id)
+					}
+				}
+				seeded = true
+
+				const ids = orderWorkspaceIds({
+					items,
+					byId,
+					archivedSessionIds,
+					graceIds: new Set(graceUntil.keys()),
+				})
+				if (ids.length > 0) {
+					applying = true
+					try {
+						model.installOrder(ids)
+					} finally {
+						applying = false
+					}
+				}
+			}
+
+			const stopWatch = () => {
+				if (watch === null) return
+				globalThis.clearInterval?.(watch)
+				watch = null
+			}
+
+			/** Apply a deferred order once the list is no longer in use. */
+			const settle = () => {
+				if (pending !== true || orderingFrozen(hover)) return
+				pending = false
+				stopWatch()
+				apply()
+			}
+
+			/** A menu closing fires no pointer event, so a deferred order polls. */
+			const startWatch = () => {
+				if (watch !== null || typeof globalThis.setInterval !== 'function') return
+				watch = globalThis.setInterval(settle, ORDERING_SETTLE_MS)
+			}
+
+			const recompute = () => {
+				if (applying) return
+				if (orderingFrozen(hover)) {
+					pending = true
+					startWatch()
+					return
+				}
+				pending = false
+				apply()
+			}
+
+			const disposers = []
+			if (typeof model.subscribe === 'function') disposers.push(model.subscribe(recompute))
+			const catalog = ctx.get('sessions')?.list
+			if (typeof catalog?.subscribe === 'function') disposers.push(catalog.subscribe(recompute))
+
+			const doc = globalThis.document
+			const hoveringRow = (node) => typeof node?.closest === 'function' && node.closest('[data-row-key]') !== null
+			let onPointerOver = null
+			let onPointerOut = null
+			if (typeof doc?.addEventListener === 'function') {
+				onPointerOver = (event) => {
+					if (hoveringRow(event.target) === hover.hovering) return
+					hover.hovering = hoveringRow(event.target)
+					if (!hover.hovering) settle()
+				}
+				onPointerOut = (event) => {
+					const next = hoveringRow(event.relatedTarget)
+					if (next === hover.hovering) return
+					hover.hovering = next
+					if (!next) settle()
+				}
+				doc.addEventListener('pointerover', onPointerOver, true)
+				doc.addEventListener('pointerout', onPointerOut, true)
+			}
+
+			recompute()
+
+			return () => {
+				stopWatch()
+				for (const dispose of disposers) {
+					try {
+						dispose?.()
+					} catch (reason) {
+						console.warn('dsh-session-hub: could not detach the Workspace ordering', reason)
+					}
+				}
+				if (onPointerOver !== null) doc.removeEventListener('pointerover', onPointerOver, true)
+				if (onPointerOut !== null) doc.removeEventListener('pointerout', onPointerOut, true)
+			}
+		}
+
 		return {
 			inject: ['slots', 'locale'],
 
 			/**
-			 * Register the styles, the dictionaries, the menu row, and the
-			 * confirmation dialog.
+			 * Register the styles, the dictionaries, the menu row, the
+			 * confirmation dialog, and the Workspace ordering.
 			 *
 			 * @param ctx - the Client plugin context.
 			 */
@@ -863,6 +1158,15 @@ window.__ModuleLoader__.load({
 						settle: (sessionId, result) => settleAfterDelete(ctx, sessionId, result),
 					}),
 				}, DeleteConfirmDialog))
+
+				// Workspace ordering rides on two services that this plugin does
+				// not declare as hard dependencies, so it waits for both instead
+				// of assuming they are there at activation.
+				const startOrdering = (scope) => {
+					scope.effect(() => installWorkspaceOrdering(scope), 'dsh-session-hub: workspace order')
+				}
+				if (typeof ctx.inject === 'function') ctx.inject(['workspaces', 'sessions'], startOrdering)
+				else startOrdering(ctx)
 			},
 		}
 	},

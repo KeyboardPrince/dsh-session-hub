@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Session hub (dsh-session-hub)",
-    "description": "A session organization hub: adds \"Delete session\" at the bottom of a session row's \"...\" menu — destroys the log directory, projection cache and rewind snapshots in place, cascades into subagent children, and can sweep orphaned child sessions whose parents are gone. Cannot be undone."
+    "description": "A session organization hub: adds \"Delete session\" at the bottom of a session row's \"...\" menu (destroys the log directory, projection cache and rewind snapshots in place, cascades into subagent children, and can sweep orphaned children; cannot be undone), and orders sidebar workspaces by recent activity."
   }
 }

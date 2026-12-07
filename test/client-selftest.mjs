@@ -304,6 +304,53 @@ check('the notice can be dismissed',
 noticeStore.set(null)
 
 // ---------------------------------------------------------------------------
+// Hardening 04: delete request timeout surfaces an actionable error and lets
+// the user close/retry instead of hanging forever in "Deleting…".
+// ---------------------------------------------------------------------------
+{
+	const prevFetch = globalThis.fetch
+	const prevTimeout = globalThis.__DSH_SESSION_HUB_DELETE_TIMEOUT_MS__
+	let sawSignal = false
+	globalThis.__DSH_SESSION_HUB_DELETE_TIMEOUT_MS__ = 25
+	globalThis.fetch = (_url, init) => new Promise((_resolve, reject) => {
+		if (init?.signal) {
+			sawSignal = true
+			init.signal.addEventListener('abort', () => {
+				const err = new Error('The operation was aborted')
+				err.name = 'AbortError'
+				reject(err)
+			})
+		}
+	})
+	try {
+		rowEntry.options.inject().requestDelete('session-timeout', '超时会话')
+		const pendingReq = requestStore.getSnapshot()
+		const timeoutDialogProps = { ...dialogProps, requestStore }
+		const stateBase = stateSlots.length
+		const buttons = walk(dialogEntry.component(timeoutDialogProps)).filter((el) => el.type === 'button')
+		buttons.find((el) => el.props?.children === '确认删除').props.onClick()
+		await new Promise((resolve) => setTimeout(resolve, 60))
+		const deletingState = stateSlots[stateBase]
+		const errorState = String(stateSlots[stateBase + 1] ?? '')
+		const cancelBtn = buttons.find((el) => el.props?.children === '取消')
+		check('REGRESSION: delete fetch receives an AbortSignal for timeout', sawSignal === true)
+		check('REGRESSION: timed-out delete surfaces a clear alert mentioning host execution and checking the list',
+			errorState.includes('超时') && errorState.includes('可能已在宿主执行') && errorState.includes('核对会话列表'),
+			errorState)
+		check('REGRESSION: timed-out dialog exits deleting state and keeps request open for close/retry',
+			deletingState === false && requestStore.getSnapshot()?.sessionId === 'session-timeout'
+			&& pendingReq?.sessionId === 'session-timeout',
+			JSON.stringify({ deletingState, current: requestStore.getSnapshot()?.sessionId }))
+		cancelBtn?.props?.onClick()
+		check('timed-out dialog closes when Cancel is clicked', requestStore.getSnapshot() === null)
+	} finally {
+		globalThis.fetch = prevFetch
+		if (prevTimeout === undefined) delete globalThis.__DSH_SESSION_HUB_DELETE_TIMEOUT_MS__
+		else globalThis.__DSH_SESSION_HUB_DELETE_TIMEOUT_MS__ = prevTimeout
+	}
+}
+
+// ---------------------------------------------------------------------------
 
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)
