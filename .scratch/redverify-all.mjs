@@ -69,11 +69,14 @@ export const MUTATIONS = [
 	{ what: 'state.json 并发写去掉串行锁', file: 'index.js',
 		from: `${T}const run = stateLock.then(fn, fn)\n${T}stateLock = run.then(() => {}, () => {})\n${T}return run`,
 		to: `${T}return fn()`, suites: [HOST] },
+	{ what: 'inspect 忽略目标会话运行状态', file: 'index.js',
+		from: `${T}const running = activity.length > 0`,
+		to: `${T}const running = false`, suites: [HOST] },
 
 	// --- Host: cascade -------------------------------------------------------
 	{ what: '不级联清理子代理子会话', file: 'index.js',
-		from: 'const children = await findSubagentDescendants(ctx, sessionId)',
-		to: 'const children = []', suites: [HOST] },
+		from: `${T}const children = await findSubagentDescendants(ctx, sessionId)\n\n${T}const result = await destroySession(ctx, sessionId)`,
+		to: `${T}const children = []\n\n${T}const result = await destroySession(ctx, sessionId)`, suites: [HOST] },
 	// The same three lines appear in `listSessionsForUi`; the anchor therefore
 	// carries the comment that follows only the cascade's copy.
 	{ what: '只查 listDescendants（看不见孤儿）', file: 'index.js',
@@ -118,8 +121,8 @@ export const MUTATIONS = [
 		from: `${T}${T}${T}for (const dir of await findSessionDirs(sessionId)) {`,
 		to: `${T}${T}${T}for (const dir of []) {`, suites: [HOST] },
 	{ what: '级联不查子会话是否运行（销毁运行中代理的日志）', file: 'index.js',
-		from: `${T}${T}const childActivity = await sessionActivity(ctx, child)`,
-		to: `${T}${T}const childActivity = []`, suites: [HOST] },
+		from: `${T}${T}${T}const childActivity = await sessionActivity(ctx, child)\n${T}${T}${T}if (childActivity.length > 0) {\n${T}${T}${T}${T}const error = new Error('这个子会话仍在运行`,
+		to: `${T}${T}${T}const childActivity = []\n${T}${T}${T}if (childActivity.length > 0) {\n${T}${T}${T}${T}const error = new Error('这个子会话仍在运行`, suites: [HOST] },
 	{ what: '回退成先移进回收站（文案与行为又不一致）', file: 'index.js',
 		from: `${T}for (const dir of dirs) if (await removeIfPresent(dir)) removedDirs++`,
 		to: `${T}for (const dir of dirs) if (await movePath(dir, join(trashRoot(), sessionId))) removedDirs++`,
@@ -156,8 +159,12 @@ export const MUTATIONS = [
 		to: `${T}${T}${T}${T}${T}name: 'settings.section',\n${T}${T}${T}${T}${T}id: 'dsh-session-hub.confirm',`,
 		suites: [CLIENT] },
 	{ what: '前端删除请求不设超时（宿主卡死时弹窗永锁）', file: 'client.js',
-		from: `${T}${T}${T}${T}if (controller !== null) init.signal = controller.signal`,
-		to: `${T}${T}${T}${T}if (false) init.signal = controller.signal`,
+		from: `${T}${T}${T}${T}if (controller !== null) init.signal = controller.signal\n${T}${T}${T}${T}response = await fetch(DELETE_ROUTE, init)`,
+		to: `${T}${T}${T}${T}if (false) init.signal = controller.signal\n${T}${T}${T}${T}response = await fetch(DELETE_ROUTE, init)`,
+		suites: [CLIENT] },
+	{ what: '运行中预览不禁用确认删除按钮', file: 'client.js',
+		from: `${T}${T}${T}${T}${T}h(PurgeButton, { danger: true, disabled: deleting || isRunning, onClick: confirm }, t('confirm.action')))`,
+		to: `${T}${T}${T}${T}${T}h(PurgeButton, { danger: true, disabled: deleting, onClick: confirm }, t('confirm.action')))`,
 		suites: [CLIENT] },
 
 	// --- Client: Workspace ordering by recent activity ------------------------

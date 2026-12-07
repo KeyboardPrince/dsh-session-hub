@@ -19,6 +19,17 @@
     "purge"
   ],
   "type": "module",
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0",
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node test/guard-check.mjs && node test/host-selftest.mjs && node test/client-selftest.mjs && node test/workspace-order-check.mjs && node test/settle-check.mjs && node test/catalog-refresh-check.mjs && node test/host-catalog-union-check.mjs && node test/delete-visibility-check.mjs",
+    "test:host": "node test/host-selftest.mjs",
+    "test:client": "node test/client-selftest.mjs",
+    "test:order": "node test/workspace-order-check.mjs",
+    "check:anchors": "node .scratch/check-anchors.mjs"
+  },
   "icon": "./icon.svg",
   "exports": {
     ".": "./index.js",
@@ -34,6 +45,7 @@
     "icon.svg",
     "locale/*.json",
     "README.md",
+    "README.en.md",
     "GLOSSARY.md",
     "LICENSE"
   ],

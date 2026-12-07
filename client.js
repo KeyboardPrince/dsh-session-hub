@@ -28,7 +28,7 @@ window.__ModuleLoader__.load({
 	factory(require) {
 		const React = require('react')
 		const h = React.createElement
-		const { Fragment, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
+		const { Fragment, useEffect, useRef, useState, useSyncExternalStore, useLayoutEffect } = React
 
 		/** Must equal the package name: the loader keys the factory by it. */
 		const PLUGIN_ID = 'dsh-session-hub'
@@ -37,8 +37,12 @@ window.__ModuleLoader__.load({
 		const NS = 'dshPurge'
 		/** Host route (document-relative, so a mount prefix keeps working). */
 		const DELETE_ROUTE = 'api/dsh-session-hub.delete'
+		/** Multiplexed Host API route (used for read-only pre-delete inspection). */
+		const API_ROUTE = 'api/dsh-session-hub.api'
 		/** Default timeout for a delete request before surfacing an actionable error. */
 		const DELETE_TIMEOUT_MS = 30000
+		/** Timeout for the best-effort pre-delete impact preview. */
+		const INSPECT_TIMEOUT_MS = 5000
 
 		// ---------------------------------------------------------------------
 		// Store
@@ -415,15 +419,73 @@ window.__ModuleLoader__.load({
 		 * @param props.t - locale lookup.
 		 * @returns the dialog.
 		 */
+		/**
+		 * Format a byte count into a short human-readable string.
+		 *
+		 * @param bytes - non-negative byte count.
+		 * @returns formatted size string.
+		 */
+		function formatBytes(bytes) {
+			if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+			if (bytes < 1024) return `${Math.trunc(bytes)} B`
+			if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+			if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+			return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+		}
+
+		/**
+		 * Build the short impact preview summary shown inside the confirm dialog.
+		 *
+		 * @param preview - the host's `inspect` payload.
+		 * @param t - locale lookup.
+		 * @returns summary text, or empty string when nothing meaningful to show.
+		 */
+		function previewSummary(preview, t) {
+			if (preview === null || preview === undefined) return ''
+			const parts = []
+			if (typeof preview.totalBytes === 'number' && preview.totalBytes > 0) {
+				parts.push(t('preview.reclaim', { size: formatBytes(preview.totalBytes) }))
+			}
+			const cascade = typeof preview.cascadeCount === 'number' ? preview.cascadeCount : 0
+			const runningCascade = typeof preview.runningCascadeCount === 'number' ? preview.runningCascadeCount : 0
+			if (cascade > 0) {
+				parts.push(t('preview.cascade', { count: String(cascade) }))
+				if (runningCascade > 0) {
+					parts.push(t('preview.cascadeRunning', { count: String(runningCascade) }))
+				}
+			}
+			return parts.join(' · ')
+		}
+
 		function DeleteConfirmForm({ request, requestStore, noticeStore, settle, t }) {
 			const [deleting, setDeleting] = useState(false)
 			const [error, setError] = useState(null)
+			const [preview, setPreview] = useState(request.preview ?? null)
+
+			if (typeof useEffect === 'function') {
+				useEffect(() => {
+					if (typeof request.inspect !== 'function') return undefined
+					let cancelled = false
+					Promise.resolve(request.inspect())
+						.then((info) => {
+							if (!cancelled && info !== null && typeof info === 'object') setPreview(info)
+						})
+						.catch(() => {
+							// Preview is strictly best-effort; never block or fail the dialog.
+						})
+					return () => { cancelled = true }
+				}, [request.sessionId])
+			}
+
+			const isRunning = preview?.running === true
+			const summary = isRunning ? '' : previewSummary(preview, t)
 			const close = () => {
 				// Not cancellable while the deletion is in flight.
 				if (deleting) return
 				requestStore.set(null)
 			}
 			const confirm = () => {
+				if (isRunning) return
 				setDeleting(true)
 				setError(null)
 				request.run()
@@ -463,8 +525,10 @@ window.__ModuleLoader__.load({
 				description: t('confirm.desc', { title: request.displayTitle }),
 				footer: h(Fragment, null,
 					h(PurgeButton, { disabled: deleting, autoFocus: true, onClick: close }, t('cancel')),
-					h(PurgeButton, { danger: true, disabled: deleting, onClick: confirm }, t('confirm.action'))),
+					h(PurgeButton, { danger: true, disabled: deleting || isRunning, onClick: confirm }, t('confirm.action'))),
 			},
+				summary !== '' && h('div', { className: 'dshsessionhub-preview', role: 'note' }, summary),
+				isRunning && h('div', { className: 'dshsessionhub-error', role: 'alert' }, t('preview.running')),
 				deleting && h('div', { className: 'dshsessionhub-status', role: 'status' }, t('confirm.pending')),
 				error !== null && h('div', { className: 'dshsessionhub-error', role: 'alert' }, error))
 		}
@@ -583,6 +647,11 @@ window.__ModuleLoader__.load({
 .dshsessionhub-status {
   color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
 }
+.dshsessionhub-preview {
+  color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px;
+  padding: 8px 10px; border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
 .dshsessionhub-error {
   color: var(--dshsessionhub-error, var(--dsw-alias-state-error-primary));
   margin-top: 8px; font-size: 12px; line-height: 18px;
@@ -598,6 +667,10 @@ window.__ModuleLoader__.load({
 				'confirm.desc': '“{title}”的对话记录、工作区记录、缓存与文件快照将被彻底清除，无法恢复。',
 				'confirm.action': '确认删除',
 				'confirm.pending': '正在删除…',
+				'preview.reclaim': '预计释放约 {size}',
+				'preview.cascade': '含 {count} 个子代理会话将一并清除',
+				'preview.cascadeRunning': '其中 {count} 个仍在运行将被跳过',
+				'preview.running': '这个会话仍在运行，无法删除。请先停止它。',
 				'notice.title': '记录已删除，但这一行还在',
 				'notice.desc': '对话记录、工作区数据与文件快照已被彻底清除，无法恢复。',
 				'notice.detail': '这个会话当前还在 DSH 进程里运行着，所以它的条目会被重新列出来，直到重启 DSH 才会消失。重启后就不会再出现了。',
@@ -612,6 +685,10 @@ window.__ModuleLoader__.load({
 				'confirm.desc': 'The conversation log, workspace records, cache and file snapshots for “{title}” will be destroyed. This cannot be undone.',
 				'confirm.action': 'Delete',
 				'confirm.pending': 'Deleting…',
+				'preview.reclaim': 'Reclaims ~{size}',
+				'preview.cascade': 'includes {count} subagent session(s)',
+				'preview.cascadeRunning': '{count} still running will be skipped',
+				'preview.running': 'This session is still running and cannot be deleted. Stop it first.',
 				'notice.title': 'Records deleted, but the row is still there',
 				'notice.desc': 'The conversation log, workspace data and file snapshots were destroyed. This cannot be undone.',
 				'notice.detail': 'This session is still held by the running DSH process, so its row keeps being listed and will only disappear after you restart DSH.',
@@ -619,6 +696,37 @@ window.__ModuleLoader__.load({
 				'cancel': 'Cancel',
 				'close': 'Close',
 			},
+		}
+
+		/**
+		 * Best-effort read-only inspection before confirming deletion.
+		 *
+		 * Returns null on any failure or timeout so the confirmation dialog
+		 * degrades silently rather than blocking deletion.
+		 *
+		 * @param sessionId - the session to inspect.
+		 * @returns the impact summary, or null.
+		 */
+		async function requestInspect(sessionId) {
+			const controller = typeof AbortController === 'function' ? new AbortController() : null
+			const timer = controller !== null && typeof globalThis.setTimeout === 'function'
+				? globalThis.setTimeout(() => controller.abort(), INSPECT_TIMEOUT_MS)
+				: null
+			try {
+				const init = {
+					method: 'POST',
+					headers: { 'content-type': 'application/json' },
+					body: JSON.stringify({ action: 'inspect', sessionId }),
+				}
+				if (controller !== null) init.signal = controller.signal
+				const response = await fetch(API_ROUTE, init)
+				const payload = await response.json()
+				return payload !== null && payload.ok === true ? payload : null
+			} catch {
+				return null
+			} finally {
+				if (timer !== null) globalThis.clearTimeout?.(timer)
+			}
 		}
 
 		/**
@@ -1141,6 +1249,7 @@ window.__ModuleLoader__.load({
 								sessionId,
 								displayTitle: typeof displayTitle === 'string' ? displayTitle : '',
 								run: () => requestPurge(sessionId),
+								inspect: () => requestInspect(sessionId),
 							})
 						},
 					}),

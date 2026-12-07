@@ -880,6 +880,59 @@ check('once the child stopped, the cascade destroys it too',
 		`status ${res.status}`)
 }
 
+// 16. Read-only pre-delete `inspect` action.
+{
+	const INSP_PARENT = 'session-23232323-2323-2323-2323-232323232323'
+	const INSP_CHILD_IDLE = 'session-24242424-2424-2424-2424-242424242424'
+	const INSP_CHILD_RUN = 'session-25252525-2525-2525-2525-252525252525'
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, INSP_PARENT), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, INSP_PARENT, 'session.v4.jsonl.zstd'), 'A'.repeat(100))
+	await writeFile(join(HOME, 'storages', 'session_projcache', 'sessions', `${INSP_PARENT}.json`), 'B'.repeat(50))
+	await mkdir(join(HOME, 'rewind-snapshots', INSP_PARENT), { recursive: true })
+	await writeFile(join(HOME, 'rewind-snapshots', INSP_PARENT, 'snap.bin'), 'C'.repeat(30))
+
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, INSP_CHILD_IDLE), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, INSP_CHILD_IDLE, 'session.v4.jsonl.zstd'), 'D'.repeat(20))
+	await mkdir(join(HOME, 'sessions', PROJECT_DIR, INSP_CHILD_RUN), { recursive: true })
+	await writeFile(join(HOME, 'sessions', PROJECT_DIR, INSP_CHILD_RUN, 'session.v4.jsonl.zstd'), 'E'.repeat(999))
+
+	HEADERS.set(INSP_PARENT, { id: INSP_PARENT, createdAt: 1 })
+	HEADERS.set(INSP_CHILD_IDLE, { id: INSP_CHILD_IDLE, origin: 'subagent', parentSession: INSP_PARENT, createdAt: 2 })
+	HEADERS.set(INSP_CHILD_RUN, { id: INSP_CHILD_RUN, origin: 'subagent', parentSession: INSP_PARENT, createdAt: 3 })
+	activityBySession.set(INSP_CHILD_RUN, [{ kind: 'turn', items: [] }])
+
+	res = await api({ action: 'inspect', sessionId: INSP_PARENT })
+	const info = await res.json()
+	check('inspect reports idle parent, cascade counts, and exact reclaimable bytes (excluding running child)',
+		res.status === 200 && info.ok === true
+		&& info.running === false
+		&& info.cascadeCount === 2
+		&& info.runningCascadeCount === 1
+		&& info.logBytes === 120
+		&& info.cacheBytes === 50
+		&& info.snapshotBytes === 30
+		&& info.totalBytes === 200,
+		JSON.stringify(info))
+	check('inspect is strictly read-only and leaves all files intact',
+		existsSync(join(HOME, 'sessions', PROJECT_DIR, INSP_PARENT, 'session.v4.jsonl.zstd'))
+		&& existsSync(join(HOME, 'rewind-snapshots', INSP_PARENT, 'snap.bin')))
+
+	activityBySession.set(INSP_PARENT, [{ kind: 'turn', items: [] }])
+	res = await api({ action: 'inspect', sessionId: INSP_PARENT })
+	const runningInfo = await res.json()
+	check('inspect reports running=true when the target session is active',
+		res.status === 200 && runningInfo.running === true, JSON.stringify(runningInfo))
+
+	res = await api({ action: 'inspect', sessionId: '..' })
+	check('inspect refuses traversal sessionId with 400', res.status === 400, `status ${res.status}`)
+
+	activityBySession.delete(INSP_PARENT)
+	activityBySession.delete(INSP_CHILD_RUN)
+	HEADERS.delete(INSP_PARENT)
+	HEADERS.delete(INSP_CHILD_IDLE)
+	HEADERS.delete(INSP_CHILD_RUN)
+}
+
 await rm(root, { recursive: true, force: true })
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

@@ -351,6 +351,43 @@ noticeStore.set(null)
 }
 
 // ---------------------------------------------------------------------------
+// Pre-delete impact preview & upfront running-session guard
+// ---------------------------------------------------------------------------
+{
+	requestStore.set({
+		sessionId: 'session-preview',
+		displayTitle: '预览会话',
+		run: async () => ({ ok: true }),
+		preview: { running: false, totalBytes: 1536 * 1024, cascadeCount: 2, runningCascadeCount: 1 },
+	})
+	const els = walk(dialogEntry.component(dialogProps))
+	const previewEl = els.find((el) => el.props?.className === 'dshsessionhub-preview')
+	const previewText = String(previewEl?.props?.children ?? '')
+	const confirmBtn = els.filter((el) => el.type === 'button').find((el) => el.props?.children === '确认删除')
+	check('preview renders estimated reclaimable space and cascade counts',
+		previewText.includes('1.5 MB') && previewText.includes('2 个子代理') && previewText.includes('1 个仍在运行'),
+		previewText)
+	check('confirm button stays enabled for an idle session preview', confirmBtn?.props?.disabled === false)
+
+	requestStore.set({
+		sessionId: 'session-running-preview',
+		displayTitle: '运行中会话',
+		run: async () => ({ ok: true }),
+		preview: { running: true, totalBytes: 2048, cascadeCount: 0, runningCascadeCount: 0 },
+	})
+	const runningEls = walk(dialogEntry.component(dialogProps))
+	const alertEl = runningEls.find((el) => el.props?.role === 'alert')
+	const runningConfirm = runningEls.filter((el) => el.type === 'button').find((el) => el.props?.children === '确认删除')
+	check('REGRESSION: running preview warns upfront in the dialog',
+		String(alertEl?.props?.children ?? '').includes('仍在运行'),
+		String(alertEl?.props?.children ?? ''))
+	check('REGRESSION: running preview disables the confirm button',
+		runningConfirm?.props?.disabled === true,
+		String(runningConfirm?.props?.disabled))
+	requestStore.set(null)
+}
+
+// ---------------------------------------------------------------------------
 
 const failed = results.filter((r) => !r.ok)
 console.log(`\n${results.length - failed.length}/${results.length} passed`)

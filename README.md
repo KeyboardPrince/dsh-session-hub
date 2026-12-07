@@ -2,6 +2,10 @@
   <img src="icon.svg" alt="dsh-session-hub" width="80">
 </p>
 
+<p align="center">
+  <strong>中文</strong> | <a href="README.en.md">English</a>
+</p>
+
 # dsh-session-hub
 
 DeepSeek Harness（DSH）会话管理中枢插件：提供**永久删除会话**（连同日志目录、投影缓存与回退快照彻底清除，并级联清理子代理子会话）与**侧边栏工作区按最近活动排序**。
@@ -79,7 +83,7 @@ DSH 原生不提供会话删除 API（仅支持归档 / 置顶 / 重命名 / 分
 > **不触碰** `<DSH_HOME>/attachments/`（内容寻址且无引用计数，可能被其他会话共享）。
 
 关键机制：
-- **二次确认与超时保护**：点击菜单项后在 `shell.overlay` 弹出模态确认框（展示会话标题）；若宿主超过 **30 秒**未响应，前端自动中止请求、解锁弹窗，并提示用户核对会话列表。
+- **二次确认、影响预览与超时保护**：点击菜单项后在 `shell.overlay` 弹出模态确认框（展示会话标题），并异步查询预计释放的磁盘空间（日志 + 缓存 + 快照）与将级联清除的子代理数量；若检测到目标会话正在运行，直接前置提示并禁用确认按钮；若宿主超过 **30 秒**未响应，前端自动中止请求、解锁弹窗，并提示用户核对会话列表。
 - **先驱逐后删除 + 复活复查**：由于 DSH 目录是「磁盘 ∪ 内存」并集，插件先 `flush` 并通过 `SessionStore.liveEntryFor` + `detachEntered` 将会话从宿主内存驱逐，再删除磁盘文件；随后等待 300 ms 宽限窗口复查并二次清理可能被宿主异步 `session/disposed` flush 写回的缓存或空目录。
 - **级联清理子代理**：删除父会话时，通过 `listDescendants` 与持久化 header 图有界 BFS 自动找出并销毁其下属的所有 `origin: 'subagent'`（含 Side Chat）子会话；若某个子会话仍在运行，则跳过该子会话而不中断父会话删除。
 - **彻底释放注册表引用与视图收尾**：调用 `unarchiveSession`、`unpinSession` 与 `detachSession`，让该行同时从默认视图和已归档视图消失；删除当前打开的会话时自动跳转到同工作区的其他未归档会话（绝不调用 `startSession` 凭空新建空白会话）。
@@ -118,6 +122,7 @@ DSH 原生不提供会话删除 API（仅支持归档 / 置顶 / 重命名 / 分
 |---|---|
 | `listOrphans` | 列出所有父会话已不存在的孤儿子代理会话 |
 | `sweepOrphans` | 清理全部孤儿子代理（支持 `{ action: 'sweepOrphans', dryRun: true }` 预览；自动跳过运行中孤儿） |
+| `inspect` | 只读预览删除影响（运行状态、级联子代理数量、日志/缓存/快照预计释放字节数） |
 | `list` | 列出已持久化会话（含 `live` / `orphan` / `sizeBytes`）、标注、设置与历史回收站条目 |
 | `delete` | 删除单个会话（`{ action: 'delete', sessionId }`） |
 | `deleteMany` | 串行批量永久删除（`{ action: 'deleteMany', sessionIds: [...] }`，单次上限 **200** 个，单条失败不中断整批） |
@@ -154,17 +159,12 @@ test/               离线单测、真实路径校验与契约检查套件
 
 ## 测试与开发
 
-```powershell
-node test/guard-check.mjs                 # 测试护栏与合成残留清扫（21 项）
-node test/host-selftest.mjs               # 宿主删除/级联/运行闸/复查/加固回归（121 项）
-node test/client-selftest.mjs             # 客户端菜单项/确认弹窗/超时反馈（44 项）
-node test/workspace-order-check.mjs       # 工作区排序四层/宽限/冻结/降级（25 项）
-node test/settle-check.mjs                # 删除后目录收尾回归（16 项）
-node test/catalog-refresh-check.mjs       # 目录并集刷新与事件中继（10 项）
-node test/host-catalog-union-check.mjs    # 宿主并集、驱逐顺序与缓存复活竞态（37 项）
-node test/delete-visibility-check.mjs     # 默认/归档双视图可见性规则（14 项）
-node test/path-resolution-check.mjs       # 真实磁盘路径推导校验（10 项）
-node test/service-contract-check.mjs      # 直读 app.asar 校验宿主服务契约（需本机 DSH 安装或 DSH_ASAR）
+```sh
+npm test               # 运行全部离线自测套件
+npm run test:host      # 宿主侧删除/级联/运行闸/复查/加固回归
+npm run test:client    # 客户端菜单项/确认弹窗/影响预览/超时反馈
+npm run test:order     # 工作区排序四层/宽限/冻结/降级
+npm run check:anchors  # 校验全部变异锚点精确命中一次
 ```
 
 变红验证（Mutation Testing）锚点检查与运行：
