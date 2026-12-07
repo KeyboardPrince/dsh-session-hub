@@ -12,9 +12,19 @@ DeepSeek Harness（DSH）会话管理中枢插件：提供**永久删除会话**
 
 ## 安装
 
-需要 DeepSeek Harness `0.2.1-rc.2` / `0.2.1-rc.3`、Node.js 18+。提供两种安装方式：
+需要 DeepSeek Harness `0.2.1-rc.2` / `0.2.1-rc.3`、Node.js 18+。三种装法任选：
 
-### 方式一：GitHub 仓库（推荐）
+### 方式一：npm 包名（推荐）
+
+包名 `dsh-session-hub`。在 DSH 侧栏「插件」页点击 **Add plugin** 填入这个包名，或使用 CLI（`dsh plugin` 会把参数转发给 profile 目录里的 `pnpm`）：
+
+```sh
+dsh plugin --profile <你的 profile 名> add dsh-session-hub
+```
+
+常见 profile 名如 `web`、`desktop`、`tui`、`headless`。
+
+### 方式二：GitHub 仓库
 
 在 DSH 侧栏「插件」页点击 **Add plugin**，填入：
 
@@ -22,7 +32,7 @@ DeepSeek Harness（DSH）会话管理中枢插件：提供**永久删除会话**
 github:KeyboardPrince/dsh-session-hub
 ```
 
-或使用 CLI（常见 profile 名如 `web`、`desktop`、`tui`、`headless`）：
+或使用 CLI：
 
 ```sh
 dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-hub
@@ -34,7 +44,7 @@ dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-
 dsh plugin --profile <你的 profile 名> add github:KeyboardPrince/dsh-session-hub#v0.1.0
 ```
 
-### 方式二：本地目录（开发调试 / 桌面端本地安装）
+### 方式三：本地目录（开发调试 / 桌面端本地安装）
 
 ```sh
 git clone https://github.com/KeyboardPrince/dsh-session-hub.git
